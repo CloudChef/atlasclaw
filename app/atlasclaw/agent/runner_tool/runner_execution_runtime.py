@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from contextlib import asynccontextmanager, nullcontext
 from typing import Any, AsyncIterator, Optional
 
@@ -19,6 +20,9 @@ from app.atlasclaw.core.deps import SkillDeps
 from app.atlasclaw.core.chat_attachments import ImageInputError
 from app.atlasclaw.core.chat_documents import compose_model_prompt
 from app.atlasclaw.core.trace import bind_trace_context, resolve_trace_context
+
+
+logger = logging.getLogger(__name__)
 
 
 def _usage_limits_for_deps(deps: Any) -> Any:
