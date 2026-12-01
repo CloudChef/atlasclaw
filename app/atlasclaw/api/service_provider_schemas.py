@@ -104,6 +104,8 @@ def validate_provider_instance_auth_type(
     definition = get_provider_schema_definition(provider_type)
     if definition is None and _is_blank(config.get("auth_type")):
         return
+    if is_authless_extension_provider(definition) and _is_blank(config.get("auth_type")):
+        return
     fallback = definition.default_auth_type if definition is not None else None
     try:
         normalize_provider_auth_type_chain(config.get("auth_type"), fallback=fallback)
@@ -111,6 +113,22 @@ def validate_provider_instance_auth_type(
         raise ValueError(
             f"Skipping provider instance {provider_type}.{instance_name}: {exc}"
         ) from exc
+
+
+def is_authless_extension_provider(definition: Any) -> bool:
+    """Return whether an extension-only provider declares no authentication contract."""
+    if not bool(getattr(definition, "extension_only", False)):
+        return False
+    if _has_auth_type_value(getattr(definition, "default_auth_type", None)):
+        return False
+    if getattr(definition, "auth_modes", None):
+        return False
+    fields = getattr(definition, "fields", ()) or ()
+    return not any(
+        str(getattr(schema_field, "name", "")).strip().lower() == "auth_type"
+        or bool(getattr(schema_field, "auth_types", ()))
+        for schema_field in fields
+    )
 
 
 def _normalize_string_tuple(value: Any) -> tuple[str, ...]:
@@ -395,21 +413,24 @@ class ProviderSchemaDefinition:
     ) -> tuple[ProviderSchemaField, ...]:
         """Resolve schema fields for the active auth chain with injected defaults."""
         overrides = field_defaults or {}
-        auth_chain = normalize_provider_auth_type_chain(
-            overrides.get("auth_type"),
-            fallback=(
-                self.default_auth_type
-                if _has_auth_type_value(self.default_auth_type)
-                else next(
-                    (
-                        field.default
-                        for field in self.fields
-                        if field.name == "auth_type" and field.default is not None
-                    ),
-                    "",
-                )
-            ),
+        auth_fallback = (
+            self.default_auth_type
+            if _has_auth_type_value(self.default_auth_type)
+            else next(
+                (
+                    field.default
+                    for field in self.fields
+                    if field.name == "auth_type" and field.default is not None
+                ),
+                "",
+            )
         )
+        if is_authless_extension_provider(self) and not _has_auth_type_value(overrides.get("auth_type")):
+            auth_chain = ()
+        else:
+            auth_chain = normalize_provider_auth_type_chain(
+                overrides.get("auth_type"), fallback=auth_fallback
+            )
 
         resolved_fields = list(self.fields)
         if filter_by_auth_type:
