@@ -2,7 +2,7 @@
  *  Copyright 2026  Qianyun, Inc., www.cloudchef.io, All rights reserved.
  */
 
-import { translateIfExists, updateContainerTranslations } from '../i18n.js'
+import { getCurrentLocale, translateIfExists, updateContainerTranslations } from '../i18n.js'
 import { showToast } from '../components/toast.js'
 import { checkAuth } from '../auth.js'
 import { getAuthInfo } from '../app.js'
@@ -343,7 +343,7 @@ function getProviderDisplayDescription(provider) {
 function resolveProviderText(localized, fallback) {
   if (typeof localized === 'string') return localized || fallback
   if (!localized || typeof localized !== 'object') return fallback
-  const locale = document.documentElement.lang || 'en-US'
+  const locale = getCurrentLocale() || document.documentElement.lang || 'en-US'
   return localized[locale] || localized[locale.split('-')[0]] || localized['en-US'] || Object.values(localized)[0] || fallback
 }
 

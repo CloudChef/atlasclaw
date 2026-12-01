@@ -122,6 +122,17 @@ describe('role management page', () => {
     global.fetch = jest.fn((url, options = {}) => {
       const target = String(url)
 
+      if (target.includes('/locales/')) {
+        const locale = target.includes('zh-CN') ? 'zh-CN' : 'en-US'
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({
+            roles: { scopePanel: { pageSize: locale === 'zh-CN' ? '每页资源数' : 'Resources per page' } }
+          })
+        })
+      }
+
       if (target === '/api/auth/me') {
         return Promise.resolve({
           ok: true,
@@ -158,11 +169,11 @@ describe('role management page', () => {
                 auth_type: ['provider_token', 'user_token'],
                 config_keys: [],
                 operation_permissions: [
-                  { id: 'library.manage', label: { 'en-US': 'Manage library' }, description: { 'en-US': 'Manage shared resources' } },
-                  { id: 'library.tags.manage', label: { 'en-US': 'Manage tags' }, description: { 'en-US': 'Manage resource tags' } }
+                  { id: 'library.manage', label: { 'en-US': 'Manage library', 'zh-CN': '管理资料库' }, description: { 'en-US': 'Manage shared resources', 'zh-CN': '管理共享资料' } },
+                  { id: 'library.tags.manage', label: { 'en-US': 'Manage tags', 'zh-CN': '管理标签' }, description: { 'en-US': 'Manage resource tags', 'zh-CN': '管理资料标签' } }
                 ],
                 role_resource_scope: {
-                  label: { 'en-US': 'Shared resources' },
+                  label: { 'en-US': 'Shared resources', 'zh-CN': '共享资料' },
                   manager_operation: 'library.access.manage',
                   list_path: '/access/roles/{role_id}/standards',
                   assign_path: '/standards/batch-access',
@@ -1360,6 +1371,28 @@ describe('role management page', () => {
     expect(payload.permissions.providers.provider_permissions[0].operations).toEqual(['library.tags.manage'])
     expect(payload.permissions.skills.module_permissions.view).toBe(true)
     expect(payload.permissions.tokens.view).toBe(true)
+  })
+
+  test.each([
+    ['zh-CN', '管理资料库', '共享资料', '每页资源数'],
+    ['en-US', 'Manage library', 'Shared resources', 'Resources per page']
+  ])('provider metadata follows the active %s locale when document lang is English', async (locale, operationLabel, scopeLabel, pageSizeLabel) => {
+    document.documentElement.lang = 'en-US'
+    const i18n = await import('../../app/frontend/scripts/i18n.js')
+    await i18n.loadLocale(locale)
+    const page = await import('../../app/frontend/scripts/pages/role-management.js')
+    const container = document.getElementById('page-root')
+
+    await page.mount(container)
+    container.querySelector('[data-role-select="role-ops"]').click()
+    container.querySelector('[data-module-id="providers"]').click()
+
+    expect(container.textContent).toContain(operationLabel)
+    container.querySelector('[data-provider-scope="smartcmp::default"]').click()
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    expect(container.textContent).toContain(scopeLabel)
+    expect(container.querySelector('[data-scope-page-size]').getAttribute('aria-label')).toBe(pageSizeLabel)
   })
 
   test('shared resource scope panel searches and submits role grants', async () => {

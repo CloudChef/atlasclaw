@@ -222,7 +222,8 @@
       "previous": "Previous",
       "page": "Page {{page}}",
       "next": "Next",
-      "save": "Save assignments"
+      "save": "Save assignments",
+      "pageSize": "Resources per page"
     },
     "providerManagementPermissions": {
       "viewDescription": "View global Provider and Skill model policies.",
