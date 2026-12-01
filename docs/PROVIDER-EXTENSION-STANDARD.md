@@ -80,6 +80,26 @@ Rules:
     "extension_only": false
   },
   "runtime_capabilities": ["documents"],
+  "runtime": {
+    "operation_permissions": [
+      {
+        "id": "library.manage",
+        "label": { "en-US": "Manage library", "zh-CN": "管理共享资料" },
+        "description": { "en-US": "Manage shared resources", "zh-CN": "管理共享资料" }
+      },
+      {
+        "id": "library.access.manage",
+        "label": { "en-US": "Manage access", "zh-CN": "管理授权" },
+        "description": { "en-US": "Assign shared resources to roles", "zh-CN": "分配共享资料给角色" }
+      }
+    ],
+    "role_resource_scope": {
+      "label": { "en-US": "Shared resources", "zh-CN": "共享资料" },
+      "manager_operation": "library.access.manage",
+      "list_path": "/access/roles/{role_id}/standards",
+      "assign_path": "/standards/batch-access"
+    }
+  },
   "config_schema": { "fields": [] },
   "extensions": {
     "version": 1,
@@ -236,13 +256,14 @@ Core renders the page inside an iframe:
 ```html
 <iframe
   src="/api/ui/extensions/audit-report/file-audit/"
-  sandbox="allow-scripts allow-forms allow-same-origin allow-popups"
+  sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads"
   referrerpolicy="same-origin"
   style="border:0;width:100%;height:100%"
 ></iframe>
 ```
 
 - Same-origin iframe is required for cookie-authenticated API calls.
+- `allow-popups-to-escape-sandbox` lets a provider-opened PDF preview window load outside the iframe sandbox; the provider iframe itself remains sandboxed. Do not add top-navigation permissions.
 - Core listens for bridge messages and validates `event.origin === window.location.origin` and `event.source === iframe.contentWindow`.
 - If the page does not send `atlasclaw:ready` within 5 s, core shows a load-failure panel with the provider name and a retry action.
 
@@ -333,6 +354,7 @@ Rules:
 | `module` | yes | Safe relative `.py` path under provider root |
 | `handler` | yes | Async function name |
 | `capability` | yes | Must be declared in `provider.schema.json → runtime_capabilities` |
+| `required_operation` | no | Must match an ID in `provider.schema.json → runtime.operation_permissions`; Core checks it after provider-instance access. Omitted routes keep legacy behavior. |
 | `access` | no | `user` (default) or `admin` |
 | `success_status` | no | Default 200 |
 | `response` | no | `json` (default) or `binary` |
@@ -353,6 +375,8 @@ async def handler(request, context) -> dict | Response:
   - `provider_type`, `provider_instance`, `provider_config`
   - `path_params: dict[str, str]`
   - `user_id`, `tenant_id`, `is_admin`, `token_id`
+  - `effective_role_ids`: stable IDs for currently active workspace roles
+  - `allowed_operations`: declared operations granted for this provider instance
   - `host`: Host Services v1 (see 6.4)
 - Return:
   - `dict` / list → JSON (default)
@@ -459,12 +483,21 @@ class ProviderHost(Protocol):
     workspace_path: Path                  # user workspace root
     data_dir: Path                        # provider-private data dir (per user)
     shared_data_dir: Path                 # shared by all users/tenants of this provider
-    user: ProviderUser                    # id, tenant_id, is_admin, locale, roles
+    user: ProviderUser                    # id, tenant_id, is_admin, locale, roles, effective_role_ids
+    allowed_operations: tuple[str, ...]   # trusted operation grants for this request
     agent: ProviderAgentHost              # first-class agent invocation, see 6.5
 
     def get_config(self, key: str, default: Any = None) -> Any: ...
+    def require_operation(self, operation_id: str) -> None: ...
+    async def list_roles(self) -> list[dict[str, str]]: ...
     async def emit_event(self, topic: str, payload: dict) -> None: ...
 ```
+
+`list_roles()` is available only to an authorized role manager and returns active
+Core role summaries as `{id, name, scope}`. Provider operation grants come only from
+active Core roles; token role names are informational and are not ACL identifiers.
+Role Management renders operation toggles and resource assignment controls from the
+provider's declared metadata and calls the declared provider routes.
 
 Rules:
 

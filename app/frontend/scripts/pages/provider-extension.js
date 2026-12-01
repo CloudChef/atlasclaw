@@ -139,7 +139,7 @@ export async function mount(container, context = {}) {
       </div>
       <iframe class="provider-extension-frame"
               title="${escapeHtml(navId)}"
-              sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-modals allow-downloads"
+              sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads"
               referrerpolicy="same-origin"></iframe>
     </div>
   `

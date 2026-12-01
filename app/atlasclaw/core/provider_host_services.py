@@ -6,7 +6,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +22,8 @@ class ProviderUser:
     tenant_id: str = "default"
     is_admin: bool = False
     roles: tuple[str, ...] = ()
+    effective_role_ids: tuple[str, ...] = ()
+    allowed_operations: tuple[str, ...] = ()
     locale: str = ""
 
 
@@ -65,6 +67,8 @@ class ProviderHostServices:
     config: dict[str, Any] = field(default_factory=dict)
     provider_type: str = ""
     work_dir: Path = Path(".")
+    allowed_operations: tuple[str, ...] = ()
+    role_directory_loader: Optional[Callable[[], Awaitable[list[dict[str, str]]]]] = None
 
     @property
     def api_version(self) -> str:
@@ -80,6 +84,12 @@ class ProviderHostServices:
         """Read one provider instance config value."""
         return (self.config or {}).get(key, default)
 
+    def require_operation(self, operation_id: str) -> None:
+        """Reject provider service work unless Core granted the declared operation."""
+        normalized_id = str(operation_id or "").strip()
+        if not normalized_id or normalized_id not in self.allowed_operations:
+            raise PermissionError(f"Provider operation is not authorized: {normalized_id}")
+
     async def emit_event(self, topic: str, payload: dict) -> None:
         """Emit a provider-scoped audit event (v1: structured log only)."""
         logger.info(
@@ -89,6 +99,19 @@ class ProviderHostServices:
             self.user.user_id,
             sorted((payload or {}).keys()),
         )
+
+    async def list_roles(self) -> list[dict[str, str]]:
+        """Return the active Core role directory for an authorized provider manager.
+
+        Returns:
+            Role summaries containing stable ``id``, display ``name``, and ``scope``.
+
+        Raises:
+            PermissionError: If the current request is not authorized to list roles.
+        """
+        if self.role_directory_loader is None:
+            raise PermissionError("Role directory access is not authorized")
+        return await self.role_directory_loader()
 
 
 def _provider_storage_root(workspace_path: str | Path, provider_type: str) -> Path:
@@ -114,6 +137,12 @@ def coerce_user(user: Any) -> ProviderUser:
         tenant_id=str(getattr(user, "tenant_id", "") or "default"),
         is_admin=bool(getattr(user, "is_admin", False)),
         roles=tuple(str(role) for role in (getattr(user, "roles", None) or [])),
+        effective_role_ids=tuple(
+            str(role_id) for role_id in (getattr(user, "effective_role_ids", None) or [])
+        ),
+        allowed_operations=tuple(
+            str(operation) for operation in (getattr(user, "allowed_operations", None) or [])
+        ),
         locale="",
     )
 

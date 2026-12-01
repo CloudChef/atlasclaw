@@ -35,6 +35,25 @@ beforeEach(() => {
 
 afterEach(() => unmount())
 
+test('rendered provider iframe lets PDF preview popups escape its sandbox without allowing top navigation', async () => {
+  const container = document.getElementById('host')
+  await mount(container, { params: { providerType: 'example', navId: 'home' } })
+  const frame = container.querySelector('iframe')
+  const sandboxFlags = frame.getAttribute('sandbox').split(/\s+/)
+
+  expect(sandboxFlags).toEqual(expect.arrayContaining([
+    'allow-scripts',
+    'allow-forms',
+    'allow-same-origin',
+    'allow-popups',
+    'allow-popups-to-escape-sandbox',
+    'allow-modals',
+    'allow-downloads'
+  ]))
+  expect(sandboxFlags).not.toContain('allow-top-navigation')
+  expect(sandboxFlags).not.toContain('allow-top-navigation-by-user-activation')
+})
+
 test('installs the host auth interceptor in the same-origin frame before init message', async () => {
   const container = document.getElementById('host')
   await mount(container, { params: { providerType: 'example', navId: 'home' } })

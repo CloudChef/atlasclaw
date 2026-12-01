@@ -171,6 +171,42 @@ def _login_as(client: TestClient, username: str, password: str) -> str:
 
 
 class TestRoleCRUDAPI:
+    def test_authorization_context_uses_only_active_role_ids_and_admin_roles(self, tmp_path):
+        manager = _init_database_sync(tmp_path)
+
+        async def _resolve():
+            async with _test_db_manager.get_session() as session:
+                active = await RoleService.create(
+                    session,
+                    RoleCreate(name='Active ACL', identifier='active_acl', permissions={}),
+                )
+                await RoleService.create(
+                    session,
+                    RoleCreate(name='Inactive ACL', identifier='inactive_acl', permissions={}, is_active=False),
+                )
+                user = await UserService.get_by_username(session, 'regularuser')
+                await UserService.update(
+                    session,
+                    user.id,
+                    UserUpdate(roles={'active_acl': True, 'inactive_acl': True}),
+                )
+                authz = await resolve_authorization_context(
+                    session,
+                    UserInfo(
+                        user_id='regularuser',
+                        display_name='Regular User',
+                        roles=['admin', 'inactive_acl'],
+                        auth_type='local',
+                    ),
+                )
+                return authz, active.id
+
+        authz, active_role_id = asyncio.run(_resolve())
+        assert authz.effective_role_ids == (active_role_id,)
+        assert authz.role_identifiers == ['active_acl']
+        assert authz.is_admin is False
+        _cleanup_manager(manager)
+
     """Tests for role management endpoints."""
 
     def test_channel_permissions_require_explicit_allowed_true(self, tmp_path):
@@ -851,6 +887,7 @@ class TestRoleCRUDAPI:
                 'provider_type': 'smartcmp',
                 'instance_name': 'default',
                 'allowed': False,
+                'operations': [],
             },
         ]
         assert update_response.json()['permissions']['channels']['channel_permissions']

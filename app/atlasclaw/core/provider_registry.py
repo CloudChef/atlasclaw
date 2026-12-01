@@ -209,6 +209,10 @@ class ServiceProviderRegistry:
                             sub,
                             provider_type=schema_definition.provider_type,
                             runtime_capabilities=schema_definition.runtime_capabilities,
+                            operation_permissions=tuple(
+                                str(item.get("id") or "")
+                                for item in schema_definition.operation_permissions
+                            ),
                         )
                     except Exception as exc:
                         logger.warning("Skipping provider HTTP routes %s: %s", sub, exc)

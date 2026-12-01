@@ -18,12 +18,15 @@ import asyncio
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
 from starlette.responses import JSONResponse, Response, StreamingResponse
+from sqlalchemy import select
 
 from app.atlasclaw.api.deps_context import get_api_context
 from app.atlasclaw.auth.guards import (
     AuthorizationContext,
+    effective_provider_operations,
     ensure_provider_instance_access,
     get_authorization_context,
+    has_permission,
 )
 from app.atlasclaw.core.provider_catalog import get_provider_catalog_instances
 from app.atlasclaw.core.model_bindings import ModelBindingError, ProviderAdmission
@@ -40,6 +43,8 @@ from app.atlasclaw.core.provider_host_services import (
     provider_data_dir,
 )
 from app.atlasclaw.core.security_guard import ensure_user_work_dir
+from app.atlasclaw.db import get_db_manager
+from app.atlasclaw.db.models import RoleModel
 
 
 router = APIRouter(tags=["Provider Runtime API"])
@@ -47,6 +52,12 @@ logger = logging.getLogger(__name__)
 _MAX_PROVIDER_HTTP_BODY_BYTES = 256 * 1024 * 1024
 _BODY_MEMORY_SPOOL_BYTES = 1024 * 1024
 _BODY_REPLAY_CHUNK_BYTES = 1024 * 1024
+
+
+def _ensure_provider_operation_access(required_operation: str, allowed_operations: tuple[str, ...]) -> None:
+    """Enforce a route's optional provider operation after instance authorization."""
+    if required_operation and required_operation not in allowed_operations:
+        raise HTTPException(status_code=403, detail="Provider operation is not authorized")
 
 
 def _validate_content_length(request: Request, *, max_body_bytes: int) -> None:
@@ -220,6 +231,15 @@ async def dispatch_provider_http_request(
     )
     if not extension_only_default:
         ensure_provider_instance_access(authz, normalized_type, normalized_instance)
+    declared_operations = tuple(
+        str(item.get("id") or "")
+        for item in (getattr(schema, "operation_permissions", ()) or ())
+        if isinstance(item, dict) and str(item.get("id") or "").strip()
+    )
+    allowed_operations = effective_provider_operations(
+        authz, normalized_type, normalized_instance, declared_operations
+    )
+    _ensure_provider_operation_access(route.required_operation, allowed_operations)
     provider_admission = ProviderAdmission(
         provider_type=normalized_type,
         instance_name=normalized_instance,
@@ -250,6 +270,8 @@ async def dispatch_provider_http_request(
         tenant_id=str(getattr(authz.user, "tenant_id", "") or "default"),
         is_admin=bool(authz.is_admin),
         roles=tuple(str(role) for role in (getattr(authz.user, "roles", None) or [])),
+        effective_role_ids=tuple(authz.effective_role_ids),
+        allowed_operations=allowed_operations,
         locale=str(user_extra.get("ui_locale") or user_extra.get("locale") or ""),
     )
     data_dir = provider_data_dir(workspace_path, normalized_type, provider_user)
@@ -262,6 +284,28 @@ async def dispatch_provider_http_request(
         provider_config=runtime_config,
         request_cookies=dict(request.cookies),
     )
+    scope_descriptor = getattr(schema, "role_resource_scope", {}) or {}
+    role_directory_operation = str(scope_descriptor.get("manager_operation") or "").strip()
+    role_directory_allowed = bool(
+        authz.is_admin
+        or has_permission(authz, "roles.view")
+        or (role_directory_operation and role_directory_operation in allowed_operations)
+        or (route.required_operation and "/roles" in route.path and route.required_operation in allowed_operations)
+    )
+
+    async def list_active_roles() -> list[dict[str, str]]:
+        db_mgr = get_db_manager()
+        if db_mgr is None or not db_mgr.is_initialized:
+            return []
+        async with db_mgr.get_session() as session:
+            result = await session.execute(
+                select(RoleModel).where(RoleModel.is_active.is_(True)).order_by(RoleModel.name)
+            )
+            return [
+                {"id": str(role.id), "name": str(role.name), "scope": "workspace"}
+                for role in result.scalars().all()
+            ]
+
     host_services = ProviderHostServices(
         workspace_path=Path(workspace_path).resolve(),
         data_dir=data_dir,
@@ -270,6 +314,8 @@ async def dispatch_provider_http_request(
         config=runtime_config,
         provider_type=normalized_type,
         work_dir=Path(ensure_user_work_dir(workspace_path, provider_user.user_id)).resolve(),
+        allowed_operations=allowed_operations,
+        role_directory_loader=list_active_roles if role_directory_allowed else None,
     )
     provider_context = ProviderHttpContext(
         provider_type=normalized_type,
@@ -279,6 +325,8 @@ async def dispatch_provider_http_request(
         user_id=str(authz.user.user_id or ""),
         tenant_id=str(authz.user.tenant_id or ""),
         is_admin=authz.is_admin,
+        effective_role_ids=tuple(authz.effective_role_ids),
+        allowed_operations=allowed_operations,
         token_id=str(user_extra.get("api_token_id") or ""),
         visual_runtime=ProviderVisualRuntime(
             api_context.agent_runner,
