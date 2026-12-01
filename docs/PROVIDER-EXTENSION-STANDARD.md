@@ -256,13 +256,14 @@ Core renders the page inside an iframe:
 ```html
 <iframe
   src="/api/ui/extensions/audit-report/file-audit/"
-  sandbox="allow-scripts allow-forms allow-same-origin allow-popups"
+  sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads"
   referrerpolicy="same-origin"
   style="border:0;width:100%;height:100%"
 ></iframe>
 ```
 
 - Same-origin iframe is required for cookie-authenticated API calls.
+- `allow-popups-to-escape-sandbox` lets a provider-opened PDF preview window load outside the iframe sandbox; the provider iframe itself remains sandboxed. Do not add top-navigation permissions.
 - Core listens for bridge messages and validates `event.origin === window.location.origin` and `event.source === iframe.contentWindow`.
 - If the page does not send `atlasclaw:ready` within 5 s, core shows a load-failure panel with the provider name and a retry action.
 
