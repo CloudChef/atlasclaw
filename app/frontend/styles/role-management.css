@@ -836,10 +836,6 @@
 }
 
 .role-provider-card {
-  align-items: center;
-}
-
-.role-provider-card {
   align-items: stretch;
   flex-direction: column;
   min-width: 0;

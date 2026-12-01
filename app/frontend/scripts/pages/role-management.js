@@ -1039,7 +1039,7 @@ function renderProvidersModule() {
               </div>
               <p>${escapeHtml(getProviderDisplayDescription(provider))}</p>
             </div>
-            <div class="role-skill-controls role-provider-controls">
+            <div class="role-provider-controls">
               <label class="role-inline-toggle">
                 <span data-i18n="roles.allowToggle">Allow</span>
                 <span class="toggle-switch compact">
