@@ -212,6 +212,18 @@
     "providerPermissions": {
       "managePermissionsDescription": "Edit which registered provider instances this role may access at runtime."
     },
+    "scopePanel": {
+      "assignedCount": "{{count}} assigned",
+      "search": "Search resources",
+      "allTags": "All tags",
+      "searchButton": "Search",
+      "loading": "Loading resources…",
+      "empty": "No resources found.",
+      "previous": "Previous",
+      "page": "Page {{page}}",
+      "next": "Next",
+      "save": "Save assignments"
+    },
     "providerManagementPermissions": {
       "viewDescription": "View global Provider and Skill model policies.",
       "enableDisableDescription": "Enable or disable registered Providers for new tasks.",

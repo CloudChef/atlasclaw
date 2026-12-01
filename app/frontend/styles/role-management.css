@@ -161,6 +161,42 @@
   box-shadow: 0 12px 24px rgba(148, 163, 184, 0.08);
 }
 
+.role-provider-scope-panel {
+  grid-column: 1 / -1;
+  padding: 16px;
+  border: 1px solid var(--border-color, #d8dce3);
+  border-radius: 10px;
+  background: var(--surface-subtle, #f8f9fb);
+}
+
+.role-provider-scope-items {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.role-provider-scope-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.role-provider-scope-panel input[type="search"],
+.role-provider-scope-panel select {
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-color, #d8dce3);
+  border-radius: 7px;
+  background: var(--surface-color, #fff);
+  color: inherit;
+}
+
+.role-provider-scope-panel [data-scope-tag] {
+  min-width: 130px;
+  min-height: 62px;
+}
+
 .role-list-card {
   position: relative;
   width: 100%;

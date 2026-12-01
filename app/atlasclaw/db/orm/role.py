@@ -47,7 +47,11 @@ def get_registered_channel_permission_entries() -> List[Dict[str, Any]]:
     return entries
 
 
-async def get_registered_provider_permission_entries(session: AsyncSession) -> List[Dict[str, Any]]:
+async def get_registered_provider_permission_entries(
+    session: AsyncSession,
+    *,
+    include_operations: bool = False,
+) -> List[Dict[str, Any]]:
     """Return allow entries for currently configured provider instances."""
     entries: List[Dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
@@ -73,6 +77,11 @@ async def get_registered_provider_permission_entries(session: AsyncSession) -> L
                     "provider_type": normalized_provider_type,
                     "instance_name": normalized_instance_name,
                     "allowed": True,
+                    "operations": (
+                        _registered_provider_operation_ids(normalized_provider_type)
+                        if include_operations
+                        else []
+                    ),
                 })
 
     append_instances(getattr(get_config(), "service_providers", None))
@@ -80,6 +89,18 @@ async def get_registered_provider_permission_entries(session: AsyncSession) -> L
     append_instances(db_provider_instances)
 
     return entries
+
+
+def _registered_provider_operation_ids(provider_type: str) -> List[str]:
+    """Return operation IDs declared by a provider schema, if it is loaded."""
+    try:
+        from app.atlasclaw.api.service_provider_schemas import get_provider_schema_definition
+
+        definition = get_provider_schema_definition(provider_type)
+    except (ImportError, RuntimeError):
+        return []
+    return [str(item.get("id") or "") for item in getattr(definition, "operation_permissions", ())
+            if isinstance(item, dict) and str(item.get("id") or "").strip()]
 
 
 def _normalize_skill_permissions(entries: Any) -> List[Dict[str, Any]]:
@@ -132,8 +153,21 @@ def _normalize_provider_permissions(entries: Any) -> List[Dict[str, Any]]:
             "provider_type": provider_type,
             "instance_name": instance_name,
             "allowed": entry.get("allowed") is True,
+            "operations": _normalize_operation_ids(entry.get("operations")),
         })
 
+    return normalized
+
+
+def _normalize_operation_ids(value: Any) -> List[str]:
+    """Normalize provider operation identifiers without granting defaults."""
+    if not isinstance(value, list):
+        return []
+    normalized: list[str] = []
+    for item in value:
+        operation_id = str(item or "").strip()
+        if operation_id and operation_id not in normalized:
+            normalized.append(operation_id)
     return normalized
 
 
@@ -317,13 +351,17 @@ async def _refresh_allowed_runtime_defaults(
     permissions: Dict[str, Any],
     *,
     include_provider_permissions: bool,
+    include_provider_operations: bool,
     include_channel_permissions: bool,
 ) -> Dict[str, Any]:
     """Return initial role permissions with runtime allowlists populated."""
     refreshed = copy.deepcopy(permissions)
     providers = refreshed.get("providers")
     if include_provider_permissions and isinstance(providers, dict):
-        providers["provider_permissions"] = await get_registered_provider_permission_entries(session)
+        providers["provider_permissions"] = await get_registered_provider_permission_entries(
+            session,
+            include_operations=include_provider_operations,
+        )
     channels = refreshed.get("channels")
     if include_channel_permissions and isinstance(channels, dict):
         channels["channel_permissions"] = get_registered_channel_permission_entries()
@@ -443,6 +481,7 @@ class RoleService:
                     session,
                     definition["permissions"],
                     include_provider_permissions=identifier in SYSTEM_MANAGED_BUILTIN_ROLE_IDENTIFIERS,
+                    include_provider_operations=identifier == "admin",
                     include_channel_permissions=True,
                 )
             )
@@ -473,6 +512,18 @@ class RoleService:
                             for entry in normalized_definition_permissions["providers"]["provider_permissions"]
                             if (entry["provider_type"], entry["instance_name"]) not in provider_keys
                         )
+                    elif identifier == "admin":
+                        provider_permissions = target_permissions["providers"]["provider_permissions"]
+                        declared_entries = normalized_definition_permissions["providers"]["provider_permissions"]
+                        declared_by_provider = {
+                            (entry["provider_type"], entry["instance_name"]): entry["operations"]
+                            for entry in declared_entries
+                        }
+                        for entry in provider_permissions:
+                            if entry.get("allowed") is True:
+                                entry["operations"] = declared_by_provider.get(
+                                    (entry["provider_type"], entry["instance_name"]), []
+                                )
                 else:
                     target_permissions = normalized_current_permissions
                 if current.is_builtin and (

@@ -72,6 +72,7 @@ class ProviderHttpRouteDefinition:
     response: str = "json"
     timeout_seconds: float = 0.0
     max_body_bytes: int = 0
+    required_operation: str = ""
     _segments: tuple[str, ...] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -86,6 +87,7 @@ class ProviderHttpRouteDefinition:
         object.__setattr__(self, "response", str(self.response or "json").strip().lower())
         object.__setattr__(self, "timeout_seconds", float(self.timeout_seconds or 0.0))
         object.__setattr__(self, "max_body_bytes", int(self.max_body_bytes or 0))
+        object.__setattr__(self, "required_operation", str(self.required_operation or "").strip())
         object.__setattr__(self, "_segments", tuple(self.path.split("/")))
 
     @property
@@ -648,6 +650,8 @@ class ProviderHttpContext:
     user_id: str
     tenant_id: str
     is_admin: bool
+    effective_role_ids: tuple[str, ...] = ()
+    allowed_operations: tuple[str, ...] = ()
     token_id: str = ""
     visual_runtime: Optional[ProviderVisualRuntime] = None
     host: Any = None
@@ -801,6 +805,7 @@ def load_provider_http_manifest(
     *,
     provider_type: str,
     runtime_capabilities: tuple[str, ...],
+    operation_permissions: tuple[str, ...] = (),
 ) -> Optional[ProviderHttpManifest]:
     """Load and validate a provider's optional fixed-name HTTP route manifest.
 
@@ -810,6 +815,7 @@ def load_provider_http_manifest(
         provider_type: Registry identity that every returned route is bound to.
         runtime_capabilities: Capabilities declared by ``provider.schema.json``;
             each HTTP route must reference one of these values.
+        operation_permissions: Provider-owned role operations routes may require.
 
     Returns:
         A fully validated immutable manifest, or ``None`` when the provider does
@@ -852,6 +858,7 @@ def load_provider_http_manifest(
 
     normalized_provider_type = str(provider_type or "").strip().lower()
     declared_capabilities = {str(item).strip().lower() for item in runtime_capabilities}
+    declared_operations = {str(item).strip() for item in operation_permissions if str(item).strip()}
     routes: list[ProviderHttpRouteDefinition] = []
     for raw_route in raw_routes:
         if not isinstance(raw_route, Mapping):
@@ -881,6 +888,11 @@ def load_provider_http_manifest(
         access = str(raw_route.get("access") or "").strip().lower()
         if access not in _ALLOWED_ACCESS_POLICIES:
             raise ValueError(f"{manifest_path}: unsupported route access policy {access!r}")
+        required_operation = str(raw_route.get("required_operation") or "").strip()
+        if required_operation and required_operation not in declared_operations:
+            raise ValueError(
+                f"{manifest_path}: route operation {required_operation!r} is not declared by provider.schema.json"
+            )
         handler = str(raw_route.get("handler") or "").strip()
         if _PYTHON_IDENTIFIER.fullmatch(handler) is None:
             raise ValueError(f"{manifest_path}: route handler must be a Python identifier")
@@ -923,6 +935,7 @@ def load_provider_http_manifest(
                 response=response_mode,
                 timeout_seconds=route_timeout,
                 max_body_bytes=route_max_body,
+                required_operation=required_operation,
             )
         )
     for route in routes:

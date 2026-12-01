@@ -130,6 +130,36 @@ def _normalize_string_tuple(value: Any) -> tuple[str, ...]:
     return tuple(normalized)
 
 
+def _normalize_operation_permissions(value: Any) -> tuple[dict[str, Any], ...]:
+    """Normalize provider-owned operation labels while preserving locale maps."""
+    if not isinstance(value, (list, tuple)):
+        return ()
+    result: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in value:
+        if not isinstance(item, Mapping):
+            continue
+        operation_id = str(item.get("id") or "").strip()
+        if not operation_id or operation_id in seen:
+            continue
+        seen.add(operation_id)
+        normalized: dict[str, Any] = {"id": operation_id}
+        for key in ("label", "description"):
+            raw_locales = item.get(key)
+            if isinstance(raw_locales, str):
+                normalized[key] = {"en-US": raw_locales}
+            elif isinstance(raw_locales, Mapping):
+                normalized[key] = {
+                    str(locale): str(text)
+                    for locale, text in raw_locales.items()
+                    if str(locale).strip() and str(text).strip()
+                }
+            else:
+                normalized[key] = {}
+        result.append(normalized)
+    return tuple(result)
+
+
 @dataclass(frozen=True)
 class ProviderSchemaField:
     """Manifest field used by provider-management UI and runtime validation."""
@@ -270,6 +300,8 @@ class ProviderSchemaDefinition:
     default_auth_type: Any = ""
     auth_modes: dict[str, ProviderAuthModeDefinition] = field(default_factory=dict)
     runtime_capabilities: tuple[str, ...] = ()
+    operation_permissions: tuple[dict[str, Any], ...] = ()
+    role_resource_scope: dict[str, Any] = field(default_factory=dict)
     redaction_sensitive_fields: tuple[str, ...] = ()
     extension_only: bool = False
     extensions_version: int = 0
@@ -318,6 +350,8 @@ class ProviderSchemaDefinition:
             "runtime_capabilities",
             tuple(capability.lower() for capability in _normalize_string_tuple(self.runtime_capabilities)),
         )
+        object.__setattr__(self, "operation_permissions", _normalize_operation_permissions(self.operation_permissions))
+        object.__setattr__(self, "role_resource_scope", dict(self.role_resource_scope or {}))
         object.__setattr__(
             self,
             "redaction_sensitive_fields",
@@ -491,6 +525,11 @@ class ProviderSchemaDefinition:
         }
         if self.runtime_capabilities:
             payload["runtime_capabilities"] = list(self.runtime_capabilities)
+        if self.operation_permissions or self.role_resource_scope:
+            payload["runtime"] = {
+                "operation_permissions": [dict(item) for item in self.operation_permissions],
+                **({"role_resource_scope": dict(self.role_resource_scope)} if self.role_resource_scope else {}),
+            }
         if self.icon_path:
             payload["icon_path"] = self.icon_path
         return payload
@@ -768,6 +807,22 @@ def load_provider_schema_definition(
         raise ValueError(f"{manifest_path}: redaction must be an object")
 
     extensions = _extensions_from_manifest(raw_manifest, manifest_path=manifest_path)
+    runtime_metadata = raw_manifest.get("runtime") or {}
+    if not isinstance(runtime_metadata, Mapping):
+        raise ValueError(f"{manifest_path}: runtime must be an object")
+    raw_operation_permissions = runtime_metadata.get("operation_permissions", [])
+    if not isinstance(raw_operation_permissions, list):
+        raise ValueError(f"{manifest_path}: runtime.operation_permissions must be a list")
+    role_resource_scope = runtime_metadata.get("role_resource_scope") or {}
+    if not isinstance(role_resource_scope, Mapping):
+        raise ValueError(f"{manifest_path}: runtime.role_resource_scope must be an object")
+    operation_permissions = _normalize_operation_permissions(raw_operation_permissions)
+    manager_operation = str(role_resource_scope.get("manager_operation") or "").strip()
+    declared_operation_ids = {item["id"] for item in operation_permissions}
+    if manager_operation and manager_operation not in declared_operation_ids:
+        raise ValueError(
+            f"{manifest_path}: runtime.role_resource_scope.manager_operation must be declared in runtime.operation_permissions"
+        )
 
     definition = ProviderSchemaDefinition(
         provider_type=provider_type,
@@ -787,6 +842,8 @@ def load_provider_schema_definition(
         runtime_capabilities=tuple(
             _normalize_string_tuple(raw_manifest.get("runtime_capabilities"))
         ),
+        operation_permissions=operation_permissions,
+        role_resource_scope=dict(role_resource_scope),
         fields=fields,
         redaction_sensitive_fields=tuple(
             _normalize_string_tuple(redaction.get("sensitive_fields"))

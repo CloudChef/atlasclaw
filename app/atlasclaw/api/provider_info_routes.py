@@ -383,6 +383,12 @@ async def get_available_instances(
                     "auth_type": auth_type,
                     "usage_hint": _get_usage_hint(instance_config),
                     "config_keys": _visible_config_keys(instance_config),
+                    "operation_permissions": [
+                        dict(item) for item in (getattr(definition, "operation_permissions", ()) or ())
+                    ],
+                    "role_resource_scope": dict(
+                        getattr(definition, "role_resource_scope", {}) or {}
+                    ),
                 }
             )
 
