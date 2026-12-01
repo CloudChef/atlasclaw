@@ -839,6 +839,45 @@
   align-items: center;
 }
 
+.role-provider-card {
+  align-items: stretch;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.role-provider-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  align-self: stretch;
+  align-items: stretch;
+  justify-content: initial;
+  width: 100%;
+  min-width: 0;
+  gap: 10px;
+}
+
+.role-provider-controls .role-inline-toggle {
+  min-width: 0;
+  white-space: normal;
+}
+
+.role-provider-controls .role-inline-toggle > span:first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.role-provider-controls .toggle-switch {
+  flex: 0 0 auto;
+}
+
+.role-provider-controls [data-provider-scope] {
+  width: 100%;
+  min-width: 0;
+  white-space: normal;
+}
+
 .role-skill-copy {
   flex: 1;
   min-width: 0;
