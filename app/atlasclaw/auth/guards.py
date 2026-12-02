@@ -29,6 +29,12 @@ from app.atlasclaw.skills.permission_service import skill_permission_service
 SKILL_MODULE_PERMISSION_KEYS = {"view", "enable_disable", "manage_permissions"}
 PROVIDER_MODULE_PERMISSION_KEYS = {"manage_permissions"}
 CHANNEL_MODULE_PERMISSION_KEYS = {"manage_permissions"}
+PROVIDER_MANAGEMENT_PERMISSION_KEYS = {
+    "view",
+    "enable_disable",
+    "configure_models",
+    "manage_permissions",
+}
 
 
 @dataclass
@@ -38,6 +44,7 @@ class AuthorizationContext:
     user: UserInfo
     db_user: Optional[UserModel] = None
     role_identifiers: list[str] = field(default_factory=list)
+    effective_role_ids: tuple[str, ...] = ()
     permissions: dict[str, Any] = field(default_factory=build_default_permissions)
     is_admin: bool = False
 
@@ -170,11 +177,22 @@ def _merge_effective_provider_permissions(
                     "provider_type": key[0],
                     "instance_name": key[1],
                     "allowed": allowed,
+                    "operations": [],
                 }
-                continue
+                existing = merged[key]
             existing["allowed"] = bool(existing.get("allowed", False)) or allowed
+            if allowed:
+                operations = entry.get("operations", [])
+                if isinstance(operations, list):
+                    for operation_id in operations:
+                        normalized_id = str(operation_id or "").strip()
+                        if normalized_id and normalized_id not in existing["operations"]:
+                            existing["operations"].append(normalized_id)
 
-    return list(merged.values())
+    return [
+        {key: value for key, value in entry.items() if key != "operations" or value}
+        for entry in merged.values()
+    ]
 
 
 def _channel_rule_key(entry: dict[str, Any]) -> str:
@@ -246,6 +264,12 @@ def _normalize_permission_path(permission_path: str) -> list[str]:
         return ["providers", "module_permissions", parts[1]]
     if len(parts) == 2 and parts[0] == "channels" and parts[1] in CHANNEL_MODULE_PERMISSION_KEYS:
         return ["channels", "module_permissions", parts[1]]
+    if (
+        len(parts) == 2
+        and parts[0] == "provider_management"
+        and parts[1] in PROVIDER_MANAGEMENT_PERMISSION_KEYS
+    ):
+        return ["provider_management", parts[1]]
     return parts
 
 
@@ -346,6 +370,34 @@ def has_provider_instance_access(
         ):
             return entry.get("allowed") is True
     return False
+
+
+def effective_provider_operations(
+    authz: AuthorizationContext,
+    provider_type: str,
+    instance_name: str,
+    declared_operations: Sequence[str],
+) -> tuple[str, ...]:
+    """Return declared operations granted for this provider instance this request."""
+    declared = tuple(dict.fromkeys(str(item).strip() for item in declared_operations if str(item).strip()))
+    if authz.is_admin:
+        return declared
+    provider_permissions = authz.permissions.get("providers", {}).get("provider_permissions", [])
+    if not isinstance(provider_permissions, list):
+        return ()
+    grants: set[str] = set()
+    for entry in provider_permissions:
+        if not isinstance(entry, dict) or entry.get("allowed") is not True:
+            continue
+        if (
+            str(entry.get("provider_type") or "").strip() != provider_type
+            or str(entry.get("instance_name") or "").strip() != instance_name
+        ):
+            continue
+        operations = entry.get("operations", [])
+        if isinstance(operations, list):
+            grants.update(str(item).strip() for item in operations if str(item).strip())
+    return tuple(operation for operation in declared if operation in grants)
 
 
 def has_channel_type_access(authz: AuthorizationContext, channel_type: str) -> bool:
@@ -534,6 +586,22 @@ def ensure_can_manage_permission_modules(
     """Validate permission-matrix edits against module governance permissions."""
     normalized_existing = RoleService.normalize_permissions(existing_permissions)
     normalized_requested = RoleService.normalize_permissions(requested_permissions)
+    from app.atlasclaw.api.service_provider_schemas import get_provider_schema_definition
+
+    for entry in normalized_requested.get("providers", {}).get("provider_permissions", []):
+        provider_type = str(entry.get("provider_type") or "").strip()
+        definition = get_provider_schema_definition(provider_type)
+        declared = {
+            str(item.get("id") or "")
+            for item in (getattr(definition, "operation_permissions", ()) or ())
+            if isinstance(item, dict)
+        }
+        unknown = sorted(set(entry.get("operations", [])) - declared)
+        if unknown:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Undeclared provider operation(s) for {provider_type}: {', '.join(unknown)}",
+            )
     changed_modules = sorted({
         module_id
         for module_id in set(normalized_existing.keys()) | set(normalized_requested.keys())
@@ -622,8 +690,10 @@ async def resolve_authorization_context(
     )
 
     effective_permissions = build_default_permissions()
+    roles = []
     if role_identifiers:
         roles = await RoleService.list_by_identifiers(session, role_identifiers, is_active=True)
+        role_identifiers = [str(role.identifier) for role in roles]
         normalized_role_permissions: list[dict[str, Any]] = []
         for role in roles:
             normalized_permissions = RoleService.normalize_permissions(role.permissions)
@@ -641,12 +711,14 @@ async def resolve_authorization_context(
             _merge_effective_channel_permissions(normalized_role_permissions)
         )
 
-    is_admin = any(identifier.lower() == "admin" for identifier in role_identifiers)
+    is_admin = any(str(role.identifier).strip().lower() == "admin" for role in roles)
+    effective_role_ids = tuple(str(role.id) for role in roles) if role_identifiers else ()
 
     authz = AuthorizationContext(
         user=user,
         db_user=db_user,
         role_identifiers=role_identifiers,
+        effective_role_ids=effective_role_ids,
         permissions=effective_permissions,
         is_admin=is_admin,
     )

@@ -13,13 +13,22 @@
  * - unmount() - Cleanup when leaving page
  */
 
-import { t, updateContainerTranslations } from '../i18n.js'
+import { t, translateIfExists, getCurrentLocale, loadLocale, updateContainerTranslations } from '../i18n.js'
 import { showToast } from '../components/toast.js'
 import { buildAssetUrl, buildApiUrl } from '../config.js'
 
 // ========== Module State ==========
 let mounted = false
 let containerRef = null
+let pageGeneration = 0
+let usagePage = 1
+let usageModel = ''
+let usageKey = ''
+let usageRequest = 0
+let sidebarRequest = 0
+let usageController = null
+let sidebarController = null
+const USAGE_PAGE_SIZE = 20
 
 // Model configs state
 let modelConfigs = []
@@ -293,41 +302,25 @@ const PAGE_HTML = `
 
         <!-- Form Fields -->
         <div class="form-fields">
-          <!-- Row 1: Display Name + Model ID (side by side) -->
+          <!-- Provider and model ID form the visible model identity. -->
           <div class="form-row form-row-2col">
             <div class="form-field">
-              <label class="form-label" data-i18n="model.displayName">MODEL DISPLAY NAME</label>
-              <input type="text" id="modelDisplayName" class="form-input" data-i18n-placeholder="model.displayNamePlaceholder" placeholder="e.g. Aurora-Pro-V1">
-            </div>
-            <div class="form-field">
-              <label class="form-label" data-i18n="model.name">MODEL ID <span class="required">*</span></label>
-              <input type="text" id="modelName" class="form-input" data-i18n-placeholder="model.namePlaceholder" placeholder="e.g. gpt-4-main" required>
-            </div>
-          </div>
-
-          <!-- Row 2: Infrastructure Provider (full width) -->
-          <div class="form-row">
-            <div class="form-field">
-              <label class="form-label" data-i18n="model.provider">INFRASTRUCTURE PROVIDER <span class="required">*</span></label>
-              <select id="modelProvider" class="form-input form-select">
+              <label class="form-label" for="modelProvider" data-i18n="model.provider">INFRASTRUCTURE PROVIDER <span class="required">*</span></label>
+              <select id="modelProvider" class="form-input form-select" required>
                 ${PROVIDER_OPTIONS_HTML}
               </select>
             </div>
-          </div>
-
-          <!-- Row 3: Model ID Selection (full width) -->
-          <div class="form-row">
             <div class="form-field">
-              <label class="form-label" data-i18n="model.modelId">MODEL ID <span class="required">*</span></label>
-              <select id="modelModelId" class="form-input form-select">
+              <label class="form-label" for="modelModelId" data-i18n="model.modelId">MODEL ID <span class="required">*</span></label>
+              <select id="modelModelId" class="form-input form-select" required>
                 <option value="" disabled selected data-i18n="model.modelIdPlaceholder">Select or enter model ID</option>
               </select>
               <input type="text" id="modelModelIdCustom" class="form-input" style="display: none; margin-top: 8px;" data-i18n-placeholder="model.modelIdCustomPlaceholder" placeholder="Enter custom model ID">
             </div>
           </div>
 
-          <!-- Row 4: API Endpoint URL (full width, with link icon) -->
-          <div class="form-row">
+          <!-- Provider-specific endpoint and key follow the model identity. -->
+          <div class="form-row" id="modelBaseUrlRow" hidden>
             <div class="form-field">
               <label class="form-label" data-i18n="model.baseUrl">API ENDPOINT URL</label>
               <div class="input-with-icon">
@@ -337,7 +330,7 @@ const PAGE_HTML = `
             </div>
           </div>
 
-          <!-- Row 5: API Authentication Key (full width, with key icon + eye toggle) -->
+          <!-- API Authentication Key (full width, with key icon + eye toggle) -->
           <div class="form-row">
             <div class="form-field">
               <label class="form-label" data-i18n="model.apiKey">API AUTHENTICATION KEY <span class="required api-key-required" id="apiKeyRequired" style="display:none">*</span></label>
@@ -410,35 +403,14 @@ const PAGE_HTML = `
 
     <!-- Right: Sidebar (~30%, 320px) -->
     <div class="model-form-sidebar">
-      <!-- Token Management Card (dark) - Mockup Style -->
-      <div class="sidebar-card sidebar-card-dark">
+      <!-- Model usage summary -->
+      <div class="sidebar-card">
         <div class="sidebar-card-header">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>
           <h3 data-i18n="model.tokenManagement">Token Management</h3>
         </div>
 
-        <!-- Quota Limit -->
-        <div class="sidebar-quota">
-          <div class="sidebar-quota-header">
-            <span class="sidebar-label" data-i18n="model.quotaLimit">QUOTA LIMIT</span>
-            <span class="sidebar-quota-value" data-i18n="model.quotaValue">2.5M MONTHLY</span>
-          </div>
-          <div class="sidebar-progress">
-            <div class="sidebar-progress-bar" style="width: 35%"></div>
-          </div>
-        </div>
-
-        <!-- Usage Threshold Alert -->
-        <div class="sidebar-threshold">
-          <span class="sidebar-label" data-i18n="model.usageThreshold">USAGE THRESHOLD ALERT</span>
-          <div class="sidebar-threshold-row">
-            <span class="sidebar-threshold-text" data-i18n="model.usageThresholdDesc">Notify at 80% usage</span>
-            <label class="toggle-switch toggle-switch-small">
-              <input type="checkbox" checked disabled>
-              <span class="toggle-slider"></span>
-            </label>
-          </div>
-        </div>
+        <div id="modelConfigUsage" aria-live="polite"></div>
 
         <!-- Config Tip -->
         <div class="sidebar-tip" data-i18n="model.configTip">
@@ -481,7 +453,14 @@ async function fetchModelConfigs() {
     const res = await fetch(buildApiUrl('/api/model-configs'))
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     const data = await res.json()
-    return Array.isArray(data) ? data : (data.configs || data.model_configs || [])
+    if (Array.isArray(data)) return data.map(config => ({ source: 'database', ...config }))
+
+    const databaseConfigs = data.configs || data.model_configs || []
+    const fileModels = Array.isArray(data.file_models) ? data.file_models : []
+    return [
+      ...fileModels.map(config => ({ ...config, source: config.source || 'config_file', read_only: true })),
+      ...databaseConfigs.map(config => ({ ...config, source: config.source || 'database', read_only: config.read_only === true }))
+    ]
   } catch (error) {
     console.error('[ModelsPage] Failed to fetch:', error)
     return []
@@ -534,6 +513,8 @@ async function loadProviderData() {
     const data = await res.json()
 
     // Build PROVIDER_PRESETS and PROVIDER_MODELS from API response
+    PROVIDER_PRESETS = {}
+    PROVIDER_MODELS = {}
     for (const [name, info] of Object.entries(data)) {
       PROVIDER_PRESETS[name] = {
         base_url: info.base_url || '',
@@ -690,57 +671,146 @@ function updateApiKeyRequired(provider) {
 
 // ========== UI Rendering ==========
 
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, char => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  })[char])
+}
+
+function formatUsageNumber(value) {
+  return typeof value === 'number' && Number.isFinite(value) ? value.toLocaleString(getCurrentLocale()) : '—'
+}
+
+function updateUsageSummary(summary = null) {
+  containerRef?.querySelectorAll('[data-usage-summary]').forEach(element => {
+    const field = element.dataset.usageSummary
+    const value = summary?.[field]
+    element.textContent = formatUsageNumber(value) + (field === 'average_duration_ms' && value != null ? ' ms' : '')
+  })
+}
+
+function renderUsageItems(items) {
+  if (!items.length) return `<p class="usage-message">${t('model.usage.empty')}</p>`
+  return `<div class="usage-table-scroll"><table class="model-table usage-table" id="modelUsageTable">
+    <thead><tr>${['time', 'model', 'key', 'input_tokens', 'output_tokens', 'total_tokens'].map(field => `<th scope="col">${t('model.usage.' + field)}</th>`).join('')}<th scope="col">${t('model.usage.cachedTokens')}</th></tr></thead>
+    <tbody>${items.map((item, index) => {
+      const date = new Date(item.created_at)
+      const time = Number.isNaN(date.getTime()) ? '—' : date.toLocaleString(getCurrentLocale())
+      const source = ['reported', 'estimated', 'unavailable'].includes(item.source) ? item.source : 'unavailable'
+      const estimatedLabel = source === 'estimated'
+        ? `<span class="usage-cell-sub usage-source usage-source-estimated">${t('model.usage.estimated')}</span>`
+        : ''
+      return `<tr class="usage-row">
+        <td><button type="button" class="usage-time" data-usage-detail aria-controls="usageDetail${index}" aria-expanded="false"><time datetime="${escapeHtml(item.created_at)}">${escapeHtml(time)}</time></button></td>
+        <td>${escapeHtml(item.model)}<span class="usage-cell-sub">${escapeHtml(item.provider)}</span></td>
+        <td>${escapeHtml(item.key_label || '—')}<span class="usage-cell-sub">${escapeHtml(item.token_id)}</span></td>
+        <td>${formatUsageNumber(item.input_tokens)}</td><td>${formatUsageNumber(item.output_tokens)}</td><td>${formatUsageNumber(item.total_tokens)}${estimatedLabel}</td>
+        <td>${formatUsageNumber(item.cache_read_tokens)}</td>
+      </tr><tr class="usage-details" id="usageDetail${index}" hidden><td colspan="7"><dl>
+        ${[['action', item.action], ['status', t('model.usage.' + (item.status === 'failed' ? 'failed' : 'completed'))], ['source', t('model.usage.' + source)], ['duration', item.duration_ms == null ? null : `${formatUsageNumber(item.duration_ms)} ms`], ['run', item.run_id], ['session', item.session_key], ['cacheRead', formatUsageNumber(item.cache_read_tokens)], ['cacheWrite', formatUsageNumber(item.cache_write_tokens)], ['reasoning', formatUsageNumber(item.reasoning_tokens)]].map(([field, value]) => `<div><dt>${t('model.usage.' + field)}</dt><dd>${escapeHtml(value ?? '—')}</dd></div>`).join('')}
+      </dl></td></tr>`
+    }).join('')}</tbody></table></div>`
+}
+
+async function loadUsage() {
+  const content = containerRef?.querySelector('#modelUsageContent')
+  if (!content || !mounted) return
+  usageController?.abort()
+  usageController = new AbortController()
+  const request = ++usageRequest
+  const generation = pageGeneration
+  content.innerHTML = `<p class="usage-message">${t('model.loading')}</p>`
+  content.setAttribute('aria-busy', 'true')
+  updateUsageSummary()
+  containerRef.querySelector('#usagePrevious').disabled = true
+  containerRef.querySelector('#usageNext').disabled = true
+  containerRef.querySelector('#usagePageLabel').textContent = ''
+  const query = new URLSearchParams({ page: String(usagePage), page_size: String(USAGE_PAGE_SIZE) })
+  if (usageModel) query.set('model', usageModel)
+  if (usageKey) query.set('token_id', usageKey)
+  try {
+    const result = await fetch(buildApiUrl(`/api/model-usage?${query}`), { signal: usageController.signal })
+    if (!result.ok) throw new Error(`HTTP ${result.status}`)
+    const data = await result.json()
+    if (!mounted || request !== usageRequest || generation !== pageGeneration) return
+    const totalPages = Math.max(1, Math.ceil(data.total / USAGE_PAGE_SIZE))
+    if (usagePage > totalPages) {
+      usagePage = totalPages
+      loadUsage()
+      return
+    }
+    content.innerHTML = renderUsageItems(data.items)
+    updateUsageSummary(data.summary)
+    containerRef.querySelector('#usagePrevious').disabled = usagePage <= 1
+    containerRef.querySelector('#usageNext').disabled = usagePage >= totalPages
+    containerRef.querySelector('#usagePageLabel').textContent = t('model.usage.page', { page: usagePage, pages: totalPages, total: data.total })
+  } catch (error) {
+    if (!mounted || request !== usageRequest || generation !== pageGeneration) return
+    content.innerHTML = `<p class="usage-message" role="alert">${t('model.usage.error')} <button id="usageRetry" type="button" class="btn-secondary">${t('model.usage.retry')}</button></p>`
+  } finally {
+    if (mounted && request === usageRequest && generation === pageGeneration) content.setAttribute('aria-busy', 'false')
+  }
+}
+
+async function loadConfigUsage(configId) {
+  const content = containerRef?.querySelector('#modelConfigUsage')
+  if (!content) return
+  sidebarController?.abort()
+  sidebarController = new AbortController()
+  const request = ++sidebarRequest
+  const generation = pageGeneration
+  if (!configId) {
+    content.textContent = t('model.usage.saveFirst')
+    return
+  }
+  content.textContent = t('model.loading')
+  const query = new URLSearchParams({ model_config_id: configId, page: '1', page_size: '1' })
+  try {
+    const result = await fetch(buildApiUrl(`/api/model-usage?${query}`), { signal: sidebarController.signal })
+    if (!result.ok) throw new Error(`HTTP ${result.status}`)
+    const data = await result.json()
+    if (!mounted || request !== sidebarRequest || generation !== pageGeneration) return
+    content.innerHTML = ['total_tokens', 'input_tokens', 'output_tokens', 'calls', 'unknown_calls'].map(field => `<div class="token-spender"><span>${t('model.usage.' + field)}</span><span>${formatUsageNumber(data.summary[field])}</span></div>`).join('') + `<p class="token-meta usage-summary-note">${t('model.usage.note')}</p>`
+  } catch (error) {
+    if (mounted && request === sidebarRequest && generation === pageGeneration) content.textContent = t('model.usage.error')
+  }
+}
+
 function renderModelConfigs(configs) {
   modelConfigs = configs || []
   const container = containerRef?.querySelector('#modelConfigsList')
   if (!container) return
 
-  if (!configs || configs.length === 0) {
-    container.innerHTML = `
-      <div class="model-page-header">
-        <div class="model-page-header-left">
-          <p class="model-page-subtitle">${t('model.subtitle') || 'Orchestrate your model ecosystem, monitor real-time performance, and configure intelligent routing policies across distributed endpoints.'}</p>
-        </div>
-        <div class="model-page-header-actions">
-          <button class="btn-primary" id="btnCreateModelInPage">${t('model.deployModel') || '+ Deploy New Model'}</button>
-        </div>
-      </div>
-      <div class="connections-empty" data-i18n="model.noModels">${t('model.noModels')}</div>
-    `
-    // Bind create button event
-    const btnCreate = container.querySelector('#btnCreateModelInPage')
-    if (btnCreate) {
-      btnCreate.addEventListener('click', () => openCreateModal())
-    }
-    return
-  }
-
-  // Count active models
-  const activeCount = configs.filter(c => c.is_active).length
-
   // Render table row for each model
   const renderModelRow = (config) => {
+    const readOnly = config.read_only === true || config.source === 'config_file'
+    const providerName = translateIfExists(`model.providers.${config.provider}`) || config.provider || '—'
+    const sourceName = config.source === 'config_file'
+      ? translateIfExists('model.sourceConfigFile') || 'Configuration file'
+      : translateIfExists('model.sourceDatabase') || 'Database'
     return `
-    <tr class="model-row" data-id="${config.id}">
+    <tr class="model-row" data-id="${escapeHtml(config.id)}" data-read-only="${readOnly}">
       <td class="model-identity-cell">
         <span class="model-badge">${getBadgeText(config)}</span>
         <div class="model-identity-info">
-          <span class="model-identity-name">${config.display_name || config.name}</span>
-          <span class="model-identity-sub">${config.model_id}</span>
+          <span class="model-identity-name">${escapeHtml(getCanonicalModelName(config))}</span>
         </div>
       </td>
       <td>
         <span class="status-dot ${config.is_active ? 'status-active' : 'status-inactive'}"></span>
         ${config.is_active ? (t('model.active') || 'Active') : (t('model.inactive') || 'Inactive')}
       </td>
-      <td>${t('model.providers.' + config.provider) || config.provider}</td>
-      <td>${(config.context_window || 128000).toLocaleString()}</td>
-      <td>${(config.max_tokens || 4096).toLocaleString()}</td>
+      <td>${escapeHtml(providerName)}</td>
+      <td>${formatModelLimit(config, 'context_window', 128000)}</td>
+      <td>${formatModelLimit(config, 'max_tokens', 4096)}</td>
+      <td>${escapeHtml(sourceName)}</td>
       <td class="model-actions-cell">
-        <a class="action-link action-configure" data-action="edit" data-id="${config.id}">${t('model.configure') || 'Configure'}</a>
-        <button class="action-btn action-delete" data-action="delete" data-id="${config.id}" title="${t('model.delete') || 'Delete'}">
+        ${readOnly
+          ? `<span class="model-actions-readonly">${escapeHtml(translateIfExists('model.readOnly') || 'Read only')}</span>`
+          : `<a class="action-link action-configure" data-action="edit" data-id="${escapeHtml(config.id)}">${t('model.configure') || 'Configure'}</a>
+        <button class="action-btn action-delete" data-action="delete" data-id="${escapeHtml(config.id)}" title="${escapeHtml(t('model.delete') || 'Delete')}">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"/></svg>
-        </button>
+        </button>`}
       </td>
     </tr>`
   }
@@ -758,55 +828,13 @@ function renderModelConfigs(configs) {
       </div>
     </div>
 
-    <!-- Stats Dashboard -->
     <div class="stats-dashboard">
-      <!-- 左侧大卡片：延迟 -->
-      <div class="stats-card stats-card-latency">
-        <div class="stats-card-header">
-          <span class="stats-card-title">${t('model.avgGlobalLatency') || 'AVG GLOBAL LATENCY'}</span>
-          <span class="stats-trend">~12.4%</span>
-        </div>
-        <div class="stats-big-number">142<span class="stats-unit">ms</span></div>
-        <div class="stats-chart">
-          <div class="chart-bar" style="height: 30%"></div>
-          <div class="chart-bar" style="height: 35%"></div>
-          <div class="chart-bar" style="height: 40%"></div>
-          <div class="chart-bar" style="height: 50%"></div>
-          <div class="chart-bar" style="height: 65%"></div>
-          <div class="chart-bar" style="height: 55%"></div>
-          <div class="chart-bar" style="height: 75%"></div>
-          <div class="chart-bar" style="height: 70%"></div>
-        </div>
-      </div>
-      
-      <!-- 中间卡片：集群 -->
-      <div class="stats-card stats-card-clusters">
-        <div class="stats-icon-box stats-icon-box-light">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 00-2.91-.09z"/>
-            <path d="M12 15l-3-3a22 22 0 012-3.95A12.88 12.88 0 0122 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 01-4 2z"/>
-            <path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"/>
-            <path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/>
-          </svg>
-        </div>
-        <span class="stats-card-title">${t('model.activeClusters') || 'ACTIVE CLUSTERS'}</span>
-        <div class="stats-big-number">24</div>
-        <span class="stats-card-footer">${t('model.regionsActive') || '9 Regions Active'}</span>
-      </div>
-      
-      <!-- 右侧卡片：请求量 -->
-      <div class="stats-card stats-card-requests">
-        <div class="stats-icon-box stats-icon-box-purple">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <ellipse cx="12" cy="5" rx="9" ry="3"/>
-            <path d="M21 12c0 1.66-4.03 3-9 3s-9-1.34-9-3"/>
-            <path d="M3 5v14c0 1.66 4.03 3 9 3s9-1.34 9-3V5"/>
-          </svg>
-        </div>
-        <span class="stats-card-title">${t('model.requests24h') || 'REQUESTS (24H)'}</span>
-        <div class="stats-big-number">1.2M</div>
-        <div class="stats-card-footer"><span class="stats-success-dot"></span> ${t('model.successRate') || '99.98% Success'}</div>
-      </div>
+      ${['total_tokens', 'input_tokens', 'output_tokens'].map((field, index) => `
+        <div class="stats-card ${index === 0 ? 'stats-card-latency' : index === 1 ? 'stats-card-input-tokens' : 'stats-card-requests'}">
+          <span class="stats-card-title">${t('model.usage.' + field)}</span>
+          <div class="stats-big-number" data-usage-summary="${field}">—</div>
+          <span class="stats-card-footer">${t('model.usage.scope')}</span>
+        </div>`).join('')}
     </div>
 
     <!-- Active Models Ecosystem Table -->
@@ -815,7 +843,7 @@ function renderModelConfigs(configs) {
         <h2 class="ecosystem-title">${t('model.activeEcosystem') || 'Active Models Ecosystem'}</h2>
         <div class="ecosystem-badges">
           <span class="badge badge-neutral">${t('model.totalModels', { count: configs.length }) || `Total: ${configs.length} Models`}</span>
-          <span class="badge badge-success">${t('model.allHealthy') || 'All Systems Healthy'}</span>
+
         </div>
       </div>
       <table class="model-table">
@@ -826,66 +854,68 @@ function renderModelConfigs(configs) {
             <th>${t('model.tableProvider') || 'PROVIDER'}</th>
             <th>${t('model.tableContextWindow') || 'CONTEXT WINDOW'}</th>
             <th>${t('model.tableMaxTokens') || 'MAX TOKENS'}</th>
+            <th>${t('model.tableSource') || 'SOURCE'}</th>
             <th>${t('model.tableActions') || 'ACTIONS'}</th>
           </tr>
         </thead>
         <tbody>
-          ${configs.map(config => renderModelRow(config)).join('')}
+          ${configs.length ? configs.map(config => renderModelRow(config)).join('') : `<tr><td colspan="7" class="connections-empty">${t('model.noModels')}</td></tr>`}
         </tbody>
       </table>
     </div>
 
-    <!-- Bottom Panels -->
-    <div class="model-bottom-panels">
-      <!-- Left: Dynamic Traffic Routing -->
-      <div class="panel-card">
-        <div class="panel-card-header">
-          <div>
-            <h3>${t('model.trafficRouting') || 'Dynamic Traffic Routing'}</h3>
-            <p class="panel-subtitle">${t('model.trafficRoutingDesc') || 'Manage how requests are distributed across your cluster'}</p>
-          </div>
-          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="var(--color-primary)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="18" cy="18" r="3" fill="var(--color-primary)" stroke="none"/>
-            <circle cx="6" cy="6" r="3" fill="var(--color-primary)" stroke="none"/>
-            <path d="M13 6h3a2 2 0 012 2v7"/>
-            <path d="M11 18H8a2 2 0 01-2-2V9"/>
-          </svg>
+    <div class="model-bottom-panels model-usage-panels">
+      <section class="panel-card model-usage-panel" aria-labelledby="modelUsageTitle">
+        <div class="panel-card-header"><div>
+          <h3 id="modelUsageTitle">${t('model.usage.title')}</h3>
+          <p class="panel-subtitle">${t('model.usage.scope')}</p>
+        </div></div>
+        <form id="usageFilters" class="usage-filters">
+          <label>${t('model.usage.model')}<input id="usageModelFilter" list="usageModels" value="${escapeHtml(usageModel)}" placeholder="${t('model.usage.allModels')}"></label>
+          <datalist id="usageModels">${[...new Set(configs.map(config => config.model_id))].map(model => `<option value="${escapeHtml(model)}"></option>`).join('')}</datalist>
+          <label>${t('model.usage.key')}<input id="usageKeyFilter" value="${escapeHtml(usageKey)}" placeholder="${t('model.usage.allKeys')}"></label>
+          <button class="btn-secondary" type="submit">${t('model.usage.filter')}</button>
+          <button class="btn-secondary" id="usageReset" type="button">${t('model.usage.reset')}</button>
+        </form>
+        <div id="modelUsageContent" aria-live="polite"></div>
+        <div class="usage-pagination">
+          <span id="usagePageLabel"></span>
+          <button class="btn-secondary" id="usagePrevious" type="button" disabled>${t('model.usage.previous')}</button>
+          <button class="btn-secondary" id="usageNext" type="button" disabled>${t('model.usage.next')}</button>
         </div>
-        <div class="routing-strategies">
-          <button class="strategy-card strategy-active" data-strategy="latency-first">
-            <span class="strategy-label">${t('model.strategyLatencyFirst') || 'LATENCY-FIRST'}</span>
-            <span class="strategy-desc">${t('model.strategyLatencyFirstDesc') || 'Routes to fastest available node'}</span>
-          </button>
-          <button class="strategy-card" data-strategy="cost-first">
-            <span class="strategy-label">${t('model.strategyCostFirst') || 'COST-FIRST'}</span>
-            <span class="strategy-desc">${t('model.strategyCostFirstDesc') || 'Prioritizes cheapest model tiers'}</span>
-          </button>
-          <button class="strategy-card" data-strategy="balanced">
-            <span class="strategy-label">${t('model.strategyBalanced') || 'BALANCED'}</span>
-            <span class="strategy-desc">${t('model.strategyBalancedDesc') || 'Weighted distribution 50/50'}</span>
-          </button>
-        </div>
-      </div>
-      
-      <!-- Right: Token Economy -->
-      <div class="panel-card panel-card-dark">
-        <h3 class="token-title">${t('model.tokenEconomy') || 'Token Economy'}</h3>
-        <div class="token-label">${t('model.projectedMonthlySpend') || 'PROJECTED MONTHLY SPEND'}</div>
-        <div class="token-value">$12,450.00</div>
-        <div class="token-progress"><div class="token-progress-bar" style="width: 75%"></div></div>
-        <div class="token-meta">${t('model.budgetUsed') || '75% of $16,000 budget used'}</div>
-        <div class="token-divider"></div>
-        <div class="token-spenders-title">${t('model.topSpendersByApp') || 'TOP SPENDERS BY APP'}</div>
-        <div class="token-spender"><span>Customer Support Bot</span><span>$4.2k</span></div>
-        <div class="token-spender"><span>Market Intelligence</span><span>$3.8k</span></div>
-        <div class="token-spender"><span>Creative Suite AI</span><span>$1.1k</span></div>
-        <button class="token-manage-btn" disabled>${t('model.manageBilling') || 'Manage Billing & Quotas'}</button>
-      </div>
+      </section>
+      <aside class="panel-card model-usage-summary">
+        <h3 class="token-title">${t('model.usage.summary')}</h3>
+        ${['calls', 'requests', 'unknown_calls', 'estimated_calls', 'average_duration_ms'].map(field => `<div class="token-spender"><span>${t('model.usage.' + field)}</span><span data-usage-summary="${field}">—</span></div>`).join('')}
+        <p class="token-meta usage-summary-note">${t('model.usage.note')}</p>
+      </aside>
     </div>
   `
 
   // Bind events
   bindListEvents(container)
+  loadUsage()
+}
+
+function formatModelLimit(config, field, fallback) {
+  const value = config[field]
+  if (config.source === 'config_file') {
+    return value == null ? '—' : escapeHtml(typeof value === 'number' ? value.toLocaleString() : value)
+  }
+  return escapeHtml((value || fallback).toLocaleString())
+}
+
+function getCanonicalModelName(config) {
+  return `${config.model_id || ''} (${config.provider || ''})`
+}
+
+function generateUuid() {
+  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID()
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6] & 0x0f) | 0x40
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
 
 /**
@@ -917,16 +947,37 @@ function bindListEvents(container) {
     })
   }
 
-  // Routing strategy toggle (mock)
-  const routingPanel = container.querySelector('.routing-strategies')
-  if (routingPanel) {
-    routingPanel.addEventListener('click', (e) => {
-      const btn = e.target.closest('.strategy-card')
-      if (!btn) return
-      routingPanel.querySelectorAll('.strategy-card').forEach(c => c.classList.remove('strategy-active'))
-      btn.classList.add('strategy-active')
+  container.querySelector('#usageFilters')?.addEventListener('submit', (event) => {
+    event.preventDefault()
+    usageModel = container.querySelector('#usageModelFilter').value.trim()
+    usageKey = container.querySelector('#usageKeyFilter').value.trim()
+    usagePage = 1
+    loadUsage()
+  })
+  container.querySelector('#usageReset')?.addEventListener('click', () => {
+    usageModel = ''
+    usageKey = ''
+    usagePage = 1
+    container.querySelector('#usageFilters').reset()
+    container.querySelector('#usageModelFilter').value = ''
+    container.querySelector('#usageKeyFilter').value = ''
+    loadUsage()
+  })
+  for (const [id, delta] of [['usagePrevious', -1], ['usageNext', 1]]) {
+    container.querySelector('#' + id)?.addEventListener('click', () => {
+      usagePage += delta
+      loadUsage()
     })
   }
+  container.querySelector('#modelUsageContent')?.addEventListener('click', (event) => {
+    if (event.target.closest('#usageRetry')) loadUsage()
+    const button = event.target.closest('[data-usage-detail]')
+    if (!button) return
+    const detail = document.getElementById(button.getAttribute('aria-controls'))
+    if (!detail) return
+    detail.hidden = !detail.hidden
+    button.setAttribute('aria-expanded', String(!detail.hidden))
+  })
 }
 
 // ========== View Switching ==========
@@ -956,6 +1007,7 @@ function showFormView(isEdit = false, configData = null) {
 
   // Update translations
   updateContainerTranslations(formPage)
+  loadConfigUsage(isEdit ? configData.id : null)
 }
 
 function showListView() {
@@ -986,8 +1038,6 @@ function resetFormData() {
 
   // Reset all form fields
   const fields = {
-    '#modelName': '',
-    '#modelDisplayName': '',
     '#modelProvider': '',
     '#modelApiKey': '',
     '#modelBaseUrl': '',
@@ -1024,9 +1074,7 @@ function resetFormData() {
     customInput.value = ''
   }
 
-  // Reset base URL auto-fill tracking
-  const baseUrlInput = containerRef?.querySelector('#modelBaseUrl')
-  if (baseUrlInput) baseUrlInput.dataset.autoFilled = 'false'
+  syncProviderEndpoint('', { preserveCurrent: false })
 
   // Hide API Key required indicator
   updateApiKeyRequired('')
@@ -1041,12 +1089,11 @@ function fillFormData(config) {
     if (el) el.value = value ?? ''
   }
 
-  setValue('#modelName', config.name)
-  setValue('#modelDisplayName', config.display_name)
   setValue('#modelProvider', config.provider)
   setValue('#modelApiKey', config.api_key)
   setValue('#modelBaseUrl', config.base_url)
   setValue('#modelApiType', config.api_type || 'openai')
+  syncProviderEndpoint(config.provider || '', { preserveCurrent: Boolean(config.base_url) })
   setValue('#modelContextWindow', config.context_window || 128000)
   setValue('#modelMaxTokens', config.max_tokens || 4096)
   setValue('#modelTemperature', config.temperature ?? 0.7)
@@ -1068,9 +1115,22 @@ function fillFormData(config) {
   // Update model ID dropdown based on provider
   updateModelIdOptions(config.provider || '', config.model_id || '')
 
-  // Mark base_url as not auto-filled when editing
+}
+
+function syncProviderEndpoint(provider, { preserveCurrent = false } = {}) {
   const baseUrlInput = containerRef?.querySelector('#modelBaseUrl')
-  if (baseUrlInput) baseUrlInput.dataset.autoFilled = 'false'
+  const baseUrlRow = containerRef?.querySelector('#modelBaseUrlRow')
+  const apiTypeSelect = containerRef?.querySelector('#modelApiType')
+  const preset = PROVIDER_PRESETS[provider]
+  const isCustom = provider === 'custom'
+
+  if (!baseUrlInput) return
+  baseUrlInput.readOnly = !isCustom
+  if (!preserveCurrent) {
+    baseUrlInput.value = isCustom ? '' : (preset?.base_url || '')
+    if (apiTypeSelect) apiTypeSelect.value = preset?.api_type || 'openai'
+  }
+  if (baseUrlRow) baseUrlRow.hidden = !isCustom && !baseUrlInput.value && !preset?.base_url
 }
 
 // ========== Form Actions ==========
@@ -1094,8 +1154,6 @@ async function saveModelConfig() {
   const existingConfig = modelConfigs.find(config => config.id === editingModelId)
 
   const data = {
-    name: containerRef?.querySelector('#modelName')?.value?.trim(),
-    display_name: containerRef?.querySelector('#modelDisplayName')?.value?.trim() || null,
     provider: containerRef?.querySelector('#modelProvider')?.value?.trim(),
     model_id: (modelIdSelect?.value === '__custom__'
       ? modelIdCustom?.value?.trim()
@@ -1116,10 +1174,6 @@ async function saveModelConfig() {
   }
 
   // Validation
-  if (!data.name) {
-    showToast(t('model.nameRequired'), 'error')
-    return
-  }
   if (!data.provider) {
     showToast(t('model.providerRequired'), 'error')
     return
@@ -1128,6 +1182,7 @@ async function saveModelConfig() {
     showToast(t('model.modelIdRequired'), 'error')
     return
   }
+  if (!editingModelId) data.name = generateUuid()
   // API Key validation - required for cloud providers
   if (!NO_API_KEY_PROVIDERS.includes(data.provider) && !data.api_key && !existingConfig?.api_key_masked) {
     showToast(t('model.apiKeyRequired') || 'API Key is required for this provider', 'error')
@@ -1176,6 +1231,9 @@ async function confirmDelete() {
 // ========== Action Handlers ==========
 
 async function handleModelAction(action, configId, isActive) {
+  const config = modelConfigs.find(item => item.id === configId)
+  if (!config || config.read_only || config.source === 'config_file' || String(configId).startsWith('file:')) return
+
   switch (action) {
     case 'edit':
       await openEditModal(configId)
@@ -1222,8 +1280,9 @@ function setupApiKeyToggle() {
 // ========== Load Data ==========
 
 async function loadModelConfigs() {
+  const generation = pageGeneration
   const configs = await fetchModelConfigs()
-  renderModelConfigs(configs)
+  if (mounted && generation === pageGeneration) renderModelConfigs(configs)
 }
 
 // ========== Event Binding ==========
@@ -1271,20 +1330,7 @@ function bindEvents() {
     const handler = (e) => {
       // Update API Key required indicator
       updateApiKeyRequired(e.target.value)
-
-      const preset = PROVIDER_PRESETS[e.target.value]
-      if (preset) {
-        const baseUrlInput = containerRef?.querySelector('#modelBaseUrl')
-        const apiTypeSelect = containerRef?.querySelector('#modelApiType')
-        // Only auto-fill if the field is empty or user hasn't manually edited
-        if (!baseUrlInput.value || baseUrlInput.dataset.autoFilled === 'true') {
-          baseUrlInput.value = preset.base_url
-          baseUrlInput.dataset.autoFilled = 'true'
-        }
-        if (apiTypeSelect) {
-          apiTypeSelect.value = preset.api_type
-        }
-      }
+      syncProviderEndpoint(e.target.value)
       // Update model ID options for the selected provider
       updateModelIdOptions(e.target.value, '')
 
@@ -1333,16 +1379,6 @@ function bindEvents() {
     }
     modelIdSelect.addEventListener('change', handler)
     eventListeners.push({ el: modelIdSelect, type: 'change', handler })
-  }
-
-  // Mark base_url as manually edited when user types
-  const baseUrlInput = containerRef?.querySelector('#modelBaseUrl')
-  if (baseUrlInput) {
-    const handler = (e) => {
-      e.target.dataset.autoFilled = 'false'
-    }
-    baseUrlInput.addEventListener('input', handler)
-    eventListeners.push({ el: baseUrlInput, type: 'input', handler })
   }
 
   // Close delete dialog on backdrop click
@@ -1403,7 +1439,16 @@ function unloadPageCSS() {
  * @param {{ params: Object, route: Object }} context - Route context
  */
 export async function mount(container, { params, route } = {}) {
+  const generation = ++pageGeneration
+  mounted = true
   containerRef = container
+  usagePage = 1
+  usageModel = ''
+  usageKey = ''
+
+  // A long-lived SPA may still hold translations loaded before the current deployment.
+  await loadLocale(getCurrentLocale())
+  if (!mounted || generation !== pageGeneration) return
 
   // Load page-specific CSS
   loadPageCSS()
@@ -1419,9 +1464,11 @@ export async function mount(container, { params, route } = {}) {
 
   // Load provider data from backend
   await loadProviderData()
+  if (!mounted || generation !== pageGeneration) return
 
   // Load model configs
   await loadModelConfigs()
+  if (!mounted || generation !== pageGeneration) return
 
   // Bind all events
   bindEvents()
@@ -1433,6 +1480,14 @@ export async function mount(container, { params, route } = {}) {
  * Unmount models page - cleanup
  */
 export async function unmount() {
+  mounted = false
+  pageGeneration += 1
+  usageRequest += 1
+  sidebarRequest += 1
+  usageController?.abort()
+  sidebarController?.abort()
+  usageController = null
+  sidebarController = null
   // Clear debounce timer
   if (fetchDebounceTimer) {
     clearTimeout(fetchDebounceTimer)

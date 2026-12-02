@@ -2,11 +2,11 @@
  *  Copyright 2026  Qianyun, Inc., www.cloudchef.io, All rights reserved.
  */
 
-import { translateIfExists, updateContainerTranslations } from '../i18n.js'
+import { getCurrentLocale, translateIfExists, updateContainerTranslations } from '../i18n.js'
 import { showToast } from '../components/toast.js'
 import { checkAuth } from '../auth.js'
 import { getAuthInfo } from '../app.js'
-import { buildAssetUrl, buildAppUrl } from '../config.js'
+import { buildApiUrl, buildAssetUrl, buildAppUrl } from '../config.js'
 import { restoreInputFocus } from '../dom-utils.js'
 import {
   canAccessRoleManagement,
@@ -17,6 +17,7 @@ import {
 const MODULES = [
   ['skills', 'skills', 'roles.modules.skills', 'Skills', 'roles.modules.skillsDescription', 'Manage which skills this role can enable and use.'],
   ['providers', 'provider', 'roles.modules.providers', 'Providers', 'roles.modules.providersDescription', 'Manage which provider instances this role can access at runtime.'],
+  ['provider_management', 'provider', 'roles.modules.providerManagement', 'Provider Management', 'roles.modules.providerManagementDescription', 'View global provider routing, control activation, and configure model policies.'],
   ['channels', 'channels', 'roles.modules.channels', 'Channels', 'roles.modules.channelsDescription', 'Manage access to connection configuration and lifecycle actions.'],
   ['model_configs', 'model', 'roles.modules.modelConfigs', 'Model Configs', 'roles.modules.modelConfigsDescription', 'Control model catalog visibility and maintenance rights.'],
   ['users', 'users', 'roles.modules.users', 'Users', 'roles.modules.usersDescription', 'Define how this role may browse and administer workspace users.'],
@@ -36,6 +37,12 @@ const MODULE_PERMISSION_DEFINITIONS = {
   ],
   providers: [
     ['manage_permissions', 'roles.permissions.managePermissions', 'Manage Permissions', 'roles.providerPermissions.managePermissionsDescription', 'Edit which provider instances roles may access at runtime.']
+  ],
+  provider_management: [
+    ['view', 'roles.permissions.view', 'View', 'roles.providerManagementPermissions.viewDescription', 'View global Provider and Skill model policies.'],
+    ['enable_disable', 'roles.permissions.enableDisable', 'Enable / Disable', 'roles.providerManagementPermissions.enableDisableDescription', 'Enable or disable registered Providers for new tasks.'],
+    ['configure_models', 'roles.permissions.configureModels', 'Configure Models', 'roles.providerManagementPermissions.configureModelsDescription', 'Add, remove, and set defaults for Provider and Skill model policies.'],
+    ['manage_permissions', 'roles.permissions.managePermissions', 'Manage Permissions', 'roles.providerManagementPermissions.managePermissionsDescription', 'Edit which roles may view or change global Provider and Skill model policies.']
   ],
   channels: [
     ['manage_permissions', 'roles.permissions.managePermissions', 'Manage Permissions', 'roles.channelPermissions.managePermissionsDescription', 'Edit which channel types roles may access at runtime.']
@@ -140,6 +147,7 @@ let draftRoleState = null
 let identifierTouched = false
 let eventCleanupFns = []
 let currentUserAuthInfo = null
+let providerScopePanel = null
 
 const PAGE_HTML = `
 <div class="role-management-page">
@@ -256,6 +264,7 @@ function buildDefaultPermissions() {
   return {
     skills: { module_permissions: { view: false, enable_disable: false, manage_permissions: false }, allow_all: false, skill_permissions: [] },
     providers: { module_permissions: { manage_permissions: false }, allow_all: false, provider_permissions: [] },
+    provider_management: { view: false, enable_disable: false, configure_models: false, manage_permissions: false },
     channels: { module_permissions: { manage_permissions: false }, allow_all: false, channel_permissions: [] },
     tokens: { view: false, create: false, edit: false, delete: false, manage_permissions: false },
     agent_configs: { view: false, create: false, edit: false, delete: false, manage_permissions: false },
@@ -331,6 +340,13 @@ function getProviderDisplayDescription(provider) {
   return provider?.base_url || translateOrFallback('roles.defaultProviderDescription', 'Registered service provider instance.')
 }
 
+function resolveProviderText(localized, fallback) {
+  if (typeof localized === 'string') return localized || fallback
+  if (!localized || typeof localized !== 'object') return fallback
+  const locale = getCurrentLocale() || document.documentElement.lang || 'en-US'
+  return localized[locale] || localized[locale.split('-')[0]] || localized['en-US'] || Object.values(localized)[0] || fallback
+}
+
 function buildSkillPermissionsFromCatalog(defaultEnabled = true) {
   return skills.map(skill => {
     const skillName = String(skill?.name || '').trim()
@@ -356,6 +372,10 @@ function buildProviderPermissionsFromCatalog(defaultAllowed = true) {
       instance_name: instanceName,
       base_url: String(provider?.base_url || ''),
       auth_type: provider?.auth_type || '',
+      operation_permissions: Array.isArray(provider?.operation_permissions) ? provider.operation_permissions : [],
+      operations: defaultAllowed
+        ? (provider?.operation_permissions || []).map(operation => operation.id).filter(Boolean)
+        : [],
       allowed: defaultAllowed
     }
   }).filter(provider => provider.provider_type && provider.instance_name)
@@ -396,7 +416,8 @@ function normalizeProviderPermissions(storedPermissions = [], providerCatalog = 
       instance_name: instanceName,
       base_url: String(entry?.base_url || ''),
       auth_type: entry?.auth_type || '',
-      allowed: entry.allowed === true
+      allowed: entry.allowed === true,
+      operations: Array.isArray(entry.operations) ? entry.operations.filter(item => typeof item === 'string') : []
     })
   }
 
@@ -413,6 +434,11 @@ function normalizeProviderPermissions(storedPermissions = [], providerCatalog = 
       instance_name: instanceName,
       base_url: String(provider?.base_url || existing?.base_url || ''),
       auth_type: provider?.auth_type || existing?.auth_type || '',
+      operation_permissions: Array.isArray(provider?.operation_permissions) ? provider.operation_permissions : [],
+      role_resource_scope: provider?.role_resource_scope || {},
+      operations: (existing?.operations || []).filter(operationId =>
+        (provider.operation_permissions || []).some(operation => operation.id === operationId)
+      ),
       allowed: existing ? existing.allowed === true : false
     })
   }
@@ -465,7 +491,8 @@ function buildPermissionsPayload(role) {
         .map(provider => ({
           provider_type: provider.provider_type,
           instance_name: provider.instance_name,
-          allowed: provider.allowed === true
+          allowed: provider.allowed === true,
+          operations: Array.isArray(provider.operations) ? provider.operations : []
         }))
       : []
   }
@@ -545,6 +572,12 @@ function normalizeRole(role, skillCatalog = []) {
         channelTypes
       )
     }
+  }
+  if (normalized.identifier === 'admin' && normalized.permissions.providers.allow_all) {
+    normalized.permissions.providers.provider_permissions = normalized.permissions.providers.provider_permissions.map(provider => ({
+      ...provider,
+      operations: (provider.operation_permissions || []).map(operation => operation.id).filter(Boolean)
+    }))
   }
   const storedSkillPermissions = new Map(
     normalized.permissions.skills.skill_permissions.map(skill => [skill.skill_id || skill.skill_name, skill])
@@ -655,8 +688,32 @@ function canManageModule(moduleId) {
   return canManagePermissionModule(currentUserAuthInfo, moduleId)
 }
 
+function canManageProviderScope(provider) {
+  if (!canManageModule('providers')) return false
+  const operationId = String(provider?.role_resource_scope?.manager_operation || '').trim()
+  if (currentUserAuthInfo?.is_admin) return true
+  if (!operationId) return false
+  return (currentUserAuthInfo?.permissions?.providers?.provider_permissions || []).some(entry => (
+    entry?.provider_type === provider.provider_type
+    && entry?.instance_name === provider.instance_name
+    && entry?.allowed === true
+    && Array.isArray(entry.operations)
+    && entry.operations.includes(operationId)
+  ))
+}
+
 function isSystemManagedBuiltinRole(role = draftRoleState) {
   return role?.is_builtin === true && ['admin', 'user'].includes(role?.identifier)
+}
+
+function canEditBuiltinModulePermissions(role, moduleId) {
+  if (!isSystemManagedBuiltinRole(role)) return true
+  if (['skills', 'providers', 'channels'].includes(moduleId)) return true
+  return role.identifier === 'user' && moduleId === 'provider_management'
+}
+
+function canManageRoleModule(moduleId, role = draftRoleState) {
+  return canManageModule(moduleId) && canEditBuiltinModulePermissions(role, moduleId)
 }
 
 function canManageAnyPermissions() {
@@ -757,7 +814,7 @@ function renderModulePermissionTable(moduleId, permissionState, options = {}) {
     if (rightId === 'manage_permissions') return 1
     return 0
   })
-  const canManageCurrentModule = options.canManage ?? (canManageModule(moduleId) && !isSystemManagedBuiltinRole(draftRoleState))
+  const canManageCurrentModule = options.canManage ?? canManageRoleModule(moduleId)
   const accessAllDefinition = ACCESS_ALL_PERMISSION_DEFINITIONS[moduleId]
   const accessAllState = draftRoleState?.permissions?.[moduleId]?.allow_all === true
   return `
@@ -982,7 +1039,7 @@ function renderProvidersModule() {
               </div>
               <p>${escapeHtml(getProviderDisplayDescription(provider))}</p>
             </div>
-            <div class="role-skill-controls">
+            <div class="role-provider-controls">
               <label class="role-inline-toggle">
                 <span data-i18n="roles.allowToggle">Allow</span>
                 <span class="toggle-switch compact">
@@ -990,8 +1047,28 @@ function renderProvidersModule() {
                   <span></span>
                 </span>
               </label>
+              ${(provider.operation_permissions || []).map(operation => {
+                const operationId = String(operation?.id || '')
+                if (!operationId) return ''
+                const operationAllowed = (provider.operations || []).includes(operationId)
+                return `
+                  <label class="role-inline-toggle">
+                    <span>${escapeHtml(resolveProviderText(operation.label, operationId))}</span>
+                    <span class="toggle-switch compact">
+                      <input type="checkbox" data-provider-key="${escapeHtml(providerKey)}" data-provider-operation="${escapeHtml(operationId)}" ${operationAllowed ? 'checked' : ''} ${canManageProviders ? '' : 'disabled'}>
+                      <span></span>
+                    </span>
+                  </label>
+                `
+              }).join('')}
+              ${provider.role_resource_scope?.list_path && provider.role_resource_scope?.assign_path ? `
+                <button type="button" class="btn-secondary" data-provider-scope="${escapeHtml(providerKey)}" ${draftRoleState.isNew || !canManageProviderScope(provider) ? 'disabled' : ''}>
+                  ${escapeHtml(resolveProviderText(provider.role_resource_scope.label, 'Shared resources'))}
+                </button>
+              ` : ''}
             </div>
           </div>
+          ${providerScopePanel?.key === providerKey ? renderProviderScopePanel() : ''}
         `}).join('') : `
           <div class="role-list-empty role-list-empty-compact">
             <strong data-i18n="roles.noProvidersTitle">No providers match</strong>
@@ -1001,6 +1078,170 @@ function renderProvidersModule() {
       </div>
     </section>
   `
+}
+
+function renderProviderScopePanel() {
+  const panel = providerScopePanel
+  const items = panel.items || []
+  const assignedCount = Number(panel.assigned_count || 0)
+  return `
+    <section class="role-provider-scope-panel">
+      <div class="role-skill-toolbar">
+        <div class="role-skill-toolbar-title">
+          <h4>${escapeHtml(resolveProviderText(panel.descriptor.label, 'Shared resources'))}</h4>
+          <span>${escapeHtml(translateOrFallback('roles.scopePanel.assignedCount', '{{count}} assigned').replace('{{count}}', String(assignedCount)))}</span>
+        </div>
+        <div class="role-allowlist-toolbar-controls">
+          <label class="role-skill-search">
+          <input type="search" data-scope-search value="${escapeHtml(panel.q)}" placeholder="${escapeHtml(translateOrFallback('roles.scopePanel.search', 'Search resources'))}" ${panel.loading ? 'disabled' : ''}>
+          </label>
+          ${panel.tags.length ? `<select data-scope-tag multiple aria-label="${escapeHtml(translateOrFallback('roles.scopePanel.tags', 'Filter by tags'))}" ${panel.loading ? 'disabled' : ''}>${panel.tags.map(tag => `<option value="${escapeHtml(tag.id)}" ${(panel.tag_ids || []).includes(tag.id) ? 'selected' : ''}>${escapeHtml(tag.name)}</option>`).join('')}</select>` : ''}
+          <select data-scope-page-size aria-label="${escapeHtml(translateOrFallback('roles.scopePanel.pageSize', 'Resources per page'))}" ${panel.loading ? 'disabled' : ''}>${[20, 50, 100].map(size => `<option value="${size}" ${panel.page_size === size ? 'selected' : ''}>${size}</option>`).join('')}</select>
+          <button type="button" class="btn-secondary" data-scope-search-submit ${panel.loading ? 'disabled' : ''}>${escapeHtml(translateOrFallback('roles.scopePanel.searchButton', 'Search'))}</button>
+        </div>
+      </div>
+      ${panel.loading ? `<p>${escapeHtml(translateOrFallback('roles.scopePanel.loading', 'Loading resources…'))}</p>` : ''}
+      ${panel.error ? `<p class="role-error-text">${escapeHtml(panel.error)}</p>` : ''}
+      <div class="role-provider-scope-items">
+        ${items.map(item => {
+          const id = String(item.id || '')
+          const assigned = panel.pending.has(id) ? panel.pending.get(id) : item.assigned === true
+          return `<label class="role-inline-toggle"><span>${escapeHtml(item.file_name || item.name || id)}</span><span class="toggle-switch compact"><input type="checkbox" data-scope-item="${escapeHtml(id)}" ${assigned ? 'checked' : ''} ${panel.loading ? 'disabled' : ''}><span></span></span></label>`
+        }).join('') || (!panel.loading ? `<p>${escapeHtml(translateOrFallback('roles.scopePanel.empty', 'No resources found.'))}</p>` : '')}
+      </div>
+      <div class="role-provider-scope-footer">
+        <button type="button" class="btn-secondary" data-scope-page="prev" ${panel.page <= 1 || panel.loading ? 'disabled' : ''}>${escapeHtml(translateOrFallback('roles.scopePanel.previous', 'Previous'))}</button>
+        <span>${escapeHtml(translateOrFallback('roles.scopePanel.page', 'Page {{page}}').replace('{{page}}', String(panel.page)))}</span>
+        <button type="button" class="btn-secondary" data-scope-page="next" ${(panel.page * panel.page_size) >= panel.total || panel.loading ? 'disabled' : ''}>${escapeHtml(translateOrFallback('roles.scopePanel.next', 'Next'))}</button>
+        <button type="button" class="btn-primary" data-scope-save ${panel.pending.size && !panel.loading ? '' : 'disabled'}>${escapeHtml(translateOrFallback('roles.scopePanel.save', 'Save assignments'))}</button>
+      </div>
+    </section>
+  `
+}
+
+function providerScopeApiPath(provider, pathTemplate) {
+  const relativePath = String(pathTemplate || '').replace(/^\/+/, '').replace('{role_id}', encodeURIComponent(draftRoleState.id))
+  return `/api/providers/${encodeURIComponent(provider.provider_type)}/${encodeURIComponent(provider.instance_name)}/${relativePath}`
+}
+
+async function loadProviderScopePanel({ preserveError = false } = {}) {
+  const panel = providerScopePanel
+  if (!panel) return
+  const requestSequence = (panel.requestSequence || 0) + 1
+  panel.requestSequence = requestSequence
+  panel.loading = true
+  if (!preserveError) panel.error = ''
+  renderPage()
+  try {
+    const query = new URLSearchParams({ page: String(panel.page), page_size: String(panel.page_size), assigned: 'all' })
+    if (panel.q) query.set('q', panel.q)
+    for (const tagId of panel.tag_ids) query.append('tag_ids', tagId)
+    const data = await fetchJson(buildApiUrl(`${providerScopeApiPath(panel.provider, panel.descriptor.list_path)}?${query}`))
+    if (providerScopePanel !== panel || panel.requestSequence !== requestSequence) return
+    panel.items = Array.isArray(data?.items) ? data.items : []
+    panel.total = Number(data?.total || 0)
+    panel.assigned_count = Number(data?.assigned_count ?? data?.assigned_total ?? panel.assigned_count ?? 0)
+    if (!panel.tags.length && panel.descriptor.tags_path) {
+      const tagData = await fetchJson(buildApiUrl(providerScopeApiPath(panel.provider, panel.descriptor.tags_path)))
+      if (providerScopePanel !== panel || panel.requestSequence !== requestSequence) return
+      panel.tags = Array.isArray(tagData?.items) ? tagData.items : Array.isArray(tagData?.tags) ? tagData.tags : []
+    }
+  } catch (error) {
+    if (providerScopePanel !== panel || panel.requestSequence !== requestSequence) return
+    panel.error = error.message || 'Failed to load shared resources'
+  } finally {
+    if (providerScopePanel === panel && panel.requestSequence === requestSequence) {
+      panel.loading = false
+      renderPage()
+    }
+  }
+}
+
+function openProviderScopePanel(providerKey) {
+  if (!draftRoleState || draftRoleState.isNew || !draftRoleState.id) return
+  const provider = draftRoleState.permissions.providers.provider_permissions.find(item => (
+    providerPermissionKey(item.provider_type, item.instance_name) === providerKey
+  ))
+  if (!provider || !provider.role_resource_scope?.list_path || !provider.role_resource_scope?.assign_path) return
+  if (providerScopePanel?.key === providerKey) {
+    providerScopePanel = null
+    renderPage()
+    return
+  }
+  providerScopePanel = {
+    key: providerKey,
+    provider,
+    descriptor: provider.role_resource_scope,
+    page: 1,
+    page_size: 20,
+    q: '',
+    tag_ids: [],
+    items: [],
+    total: 0,
+    assigned_count: 0,
+    pending: new Map(),
+    tags: [],
+    loading: false,
+    error: ''
+  }
+  loadProviderScopePanel()
+}
+
+async function saveProviderScopeAssignments() {
+  const panel = providerScopePanel
+  if (!panel || !draftRoleState?.id || panel.loading || !canManageProviderScope(panel.provider)) return
+  const roleId = draftRoleState.id
+  const addIds = []
+  const removeIds = []
+  for (const [id, assigned] of panel.pending.entries()) {
+    (assigned ? addIds : removeIds).push(id)
+  }
+  if (!addIds.length && !removeIds.length) return
+  panel.loading = true
+  renderPage()
+  try {
+    const endpoint = buildApiUrl(providerScopeApiPath(panel.provider, panel.descriptor.assign_path))
+    const options = { method: 'POST', headers: { 'Content-Type': 'application/json' } }
+    const failures = []
+    const applyBatch = async (ids, add) => {
+      if (!ids.length) return
+      const response = await fetchJson(endpoint, {
+        ...options,
+        body: JSON.stringify({
+          ids,
+          add_role_ids: add ? [roleId] : [],
+          remove_role_ids: add ? [] : [roleId]
+        })
+      })
+      const results = Array.isArray(response?.items) ? response.items : []
+      const successfulIds = results.length
+        ? results.filter(item => item.success === true).map(item => String(item.id))
+        : (Number(response?.succeeded) === ids.length ? ids : [])
+      for (const id of successfulIds) panel.pending.delete(id)
+      for (const item of results) {
+        if (item.success !== true) {
+          failures.push(`${item.id || ''}: ${item.message || item.error_code || 'failed'}`.trim())
+        }
+      }
+      if (!results.length && successfulIds.length !== ids.length) failures.push('Some assignments were not confirmed.')
+    }
+    if (addIds.length) {
+      await applyBatch(addIds, true)
+    }
+    if (removeIds.length) {
+      await applyBatch(removeIds, false)
+    }
+    if (failures.length) {
+      panel.error = failures.join('; ')
+      await loadProviderScopePanel({ preserveError: true })
+    } else {
+      await loadProviderScopePanel()
+    }
+  } catch (error) {
+    panel.error = error.message || 'Failed to save resource assignments'
+    panel.loading = false
+    renderPage()
+  }
 }
 
 function renderChannelsModule() {
@@ -1093,9 +1334,7 @@ function renderEditor() {
   const statusDisabledAttr = draftRoleState.is_builtin || !canEditRoleMetadata() ? 'disabled' : ''
   const canDeleteCurrentRole = canDeleteRoles() && !draftRoleState.is_builtin && !draftRoleState.isNew
   const canSaveCurrentRole = canSaveRole()
-  const canManageActiveModule = canManageModule(activeModuleId) && (
-    !isSystemManagedBuiltinRole(draftRoleState) || ['skills', 'providers', 'channels'].includes(activeModuleId)
-  )
+  const canManageActiveModule = canManageRoleModule(activeModuleId)
 
   editorEl.innerHTML = `
     <div class="role-editor-shell">
@@ -1256,6 +1495,7 @@ function selectRole(roleId) {
 
   const role = roles.find(item => item.id === roleId)
   if (!role) return
+  providerScopePanel = null
   selectedRoleId = role.id
   activeModuleId = 'skills'
   skillSearch = ''
@@ -1294,8 +1534,7 @@ function updateDraftField(field, value, shouldRender = true) {
 
 function toggleModulePermission(moduleId, permissionId, checked) {
   if (!draftRoleState) return
-  if (isSystemManagedBuiltinRole(draftRoleState) && !['skills', 'providers', 'channels'].includes(moduleId)) return
-  if (!canManageModule(moduleId)) return
+  if (!canManageRoleModule(moduleId)) return
   if (moduleId === 'skills') {
     draftRoleState.permissions.skills.module_permissions[permissionId] = checked
   } else if (moduleId === 'providers') {
@@ -1378,6 +1617,19 @@ function toggleProviderPermission(providerKey, checked) {
   renderPage()
 }
 
+function toggleProviderOperation(providerKey, operationId, checked) {
+  if (!draftRoleState || !canManageModule('providers')) return
+  const provider = draftRoleState.permissions.providers.provider_permissions.find(item => (
+    providerPermissionKey(item.provider_type, item.instance_name) === providerKey
+  ))
+  if (!provider) return
+  const operations = new Set(Array.isArray(provider.operations) ? provider.operations : [])
+  if (checked) operations.add(operationId)
+  else operations.delete(operationId)
+  provider.operations = [...operations]
+  renderPage()
+}
+
 function toggleAllVisibleProviders(checked) {
   if (!draftRoleState) return
   if (!canManageModule('providers')) return
@@ -1432,8 +1684,7 @@ function toggleAllVisibleChannels(checked) {
 
 function applyModuleAction(action) {
   if (!draftRoleState) return
-  if (isSystemManagedBuiltinRole(draftRoleState) && !['skills', 'providers', 'channels'].includes(activeModuleId)) return
-  if (!canManageModule(activeModuleId)) return
+  if (!canManageRoleModule(activeModuleId)) return
   if (action === 'restore-defaults') {
     const template = getRoleTemplate(draftRoleState.identifier)
     if (activeModuleId === 'skills') {
@@ -1456,6 +1707,7 @@ function applyModuleAction(action) {
 function createNewRole() {
   if (!canCreateRoles()) return
   selectedRoleId = 'new-role'
+  providerScopePanel = null
   activeModuleId = 'skills'
   skillSearch = ''
   providerSearch = ''
@@ -1581,6 +1833,30 @@ function handleEditorClick(event) {
     return
   }
 
+  const scopeButton = event.target.closest('[data-provider-scope]')
+  if (scopeButton) {
+    openProviderScopePanel(scopeButton.getAttribute('data-provider-scope'))
+    return
+  }
+  if (event.target.closest('[data-scope-search-submit]')) {
+    if (providerScopePanel) {
+      providerScopePanel.q = editorEl.querySelector('[data-scope-search]')?.value || ''
+      providerScopePanel.page = 1
+      loadProviderScopePanel()
+    }
+    return
+  }
+  if (event.target.closest('[data-scope-save]')) {
+    saveProviderScopeAssignments()
+    return
+  }
+  const scopePageButton = event.target.closest('[data-scope-page]')
+  if (scopePageButton && providerScopePanel) {
+    providerScopePanel.page += scopePageButton.getAttribute('data-scope-page') === 'next' ? 1 : -1
+    loadProviderScopePanel()
+    return
+  }
+
   const moduleButton = event.target.closest('[data-module-id]')
   if (moduleButton) {
     activeModuleId = moduleButton.getAttribute('data-module-id')
@@ -1635,6 +1911,30 @@ function handleEditorChange(event) {
     return
   }
 
+  if (event.target.matches('[data-scope-tag]') && providerScopePanel) {
+    providerScopePanel.tag_ids = [...event.target.selectedOptions].map(option => option.value)
+    providerScopePanel.page = 1
+    loadProviderScopePanel()
+    return
+  }
+  if (event.target.matches('[data-scope-page-size]') && providerScopePanel) {
+    providerScopePanel.page_size = Number(event.target.value) || 20
+    providerScopePanel.page = 1
+    loadProviderScopePanel()
+    return
+  }
+  const scopeItemId = event.target.getAttribute('data-scope-item')
+  if (scopeItemId && providerScopePanel) {
+    const item = providerScopePanel.items.find(entry => String(entry.id) === scopeItemId)
+    if (item) {
+      const initial = item.assigned === true
+      if (event.target.checked === initial) providerScopePanel.pending.delete(scopeItemId)
+      else providerScopePanel.pending.set(scopeItemId, event.target.checked)
+      renderPage()
+    }
+    return
+  }
+
   const moduleId = event.target.getAttribute('data-module-toggle')
   const permissionId = event.target.getAttribute('data-permission-toggle')
   if (moduleId && permissionId) {
@@ -1662,6 +1962,11 @@ function handleEditorChange(event) {
   }
 
   const providerKey = event.target.getAttribute('data-provider-key')
+  const providerOperation = event.target.getAttribute('data-provider-operation')
+  if (providerKey && providerOperation) {
+    toggleProviderOperation(providerKey, providerOperation, event.target.checked)
+    return
+  }
   const providerToggle = event.target.getAttribute('data-provider-toggle')
   if (providerKey && providerToggle === 'allowed') {
     toggleProviderPermission(providerKey, event.target.checked)

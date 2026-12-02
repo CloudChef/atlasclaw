@@ -154,7 +154,7 @@ Multi-token management for LLM API endpoints with health-aware selection.
 | `model` | `str` | -| Model name (e.g., `deepseek-chat`) |
 | `base_url` | `str` | -| API base URL |
 | `api_key` | `str` | -| API key (interpolated from env) |
-| `api_type` | `str` | `"openai"` | API type (`openai` or `anthropic`) |
+| `api_type` | `str` | `"openai"` | API type (`openai`, `anthropic`, or `google`); native Google uses the SDK endpoint when `base_url` is empty |
 | `priority` | `int` | `0` | Selection priority (higher = preferred) |
 | `weight` | `int` | `100` | Selection weight for weighted strategies |
 
@@ -388,8 +388,9 @@ Core registers no provider-specific FastAPI routes. One catch-all dispatcher res
 the provider type and configured instance from the URL, checks the authenticated role
 and provider-instance RBAC, and calls the matched handler with `ProviderHttpContext`.
 The context contains the selected instance config, path parameters, safe actor/tenant
-metadata, and a narrow visual-model bridge. The dispatcher measures actual ASGI body
-bytes against its 128 MiB ceiling even when `Content-Length` is absent or inaccurate.
+metadata, a narrow visual-model bridge, and Host Services for agent, private storage
+and provider-wide shared storage. The dispatcher measures actual ASGI body bytes
+against the configured route limit (256 MiB maximum), even when `Content-Length` is absent or inaccurate.
 The complete bounded body is spooled before handler invocation. Provider handlers own
 request parsing and domain behavior.
 
@@ -513,10 +514,11 @@ Constructor: `strategy: AuthStrategy`, `anonymous_fallback: bool = False`, `oidc
 **Skip Paths** (no auth required): `/health`, `/ping`, `/favicon.ico`, `/docs`, `/openapi.json`, `/static/`, `/styles/`, `/scripts/`, `/locales/`, `/config.json`, `/index.html`, `/login.html`
 
 **Auth Route Notes**:
-- `/api/auth/login`, `/api/auth/local/login`, `/api/auth/callback`, `/api/auth/logout`, and `/api/auth/me` are handled specially by the middleware rather than being unconditional skip paths.
+- `/api/auth/login`, `/api/auth/local/login`, `/api/auth/callback`, and `/api/auth/logout` are public auth routes; `/api/auth/me` requires an authenticated session.
 - In `host_cookie` mode, the middleware accepts either a valid AtlasClaw JWT session (for local workspace admin access) or configured embedded host cookies (for host end-user access).
 - When `auth.provider="host_cookie"` and `auth.local.enabled=true`, local admin login remains available for backend management surfaces.
 - Embedded host cookie mode is configured under `auth.host_cookie`, including the token header/cookie name and the host identity cookie names used for subject, display name, user ID, and tenant ID.
+- Successful authenticated activity renews an unexpired local AtlasClaw JWT to `auth.jwt.expires_minutes`, returning it through the default and configured auth headers and an HttpOnly SameSite=Lax cookie scoped to `base_path`. The original login time and identity claims are preserved; opaque API tokens and upstream SSO tokens are unchanged.
 
 
 **Function**: `setup_auth_middleware(app, auth_config, workspace_path=".") -> None`
@@ -919,7 +921,7 @@ Session-level token selection and pinning strategy.
 
 **Class: `DynamicTokenPolicy`**
 
-Constructor: `token_pool: TokenPool`, `strategy: str = "health"`, `primary_token_id: Optional[str] = None`
+Constructor: `token_pool: TokenPool`, `strategy: str = "health"`, `primary_token_id: Optional[str] = None`, optional async `token_loader`
 
 | Method | Signature | Description |
 |---|---|---|
@@ -927,11 +929,62 @@ Constructor: `token_pool: TokenPool`, `strategy: str = "health"`, `primary_token
 | `get_session_token` | `(session_key) -> TokenEntry?` | Get pinned token for session |
 | `get_or_select_session_token` | `(session_key, provider?, model?) -> TokenEntry?` | Get existing or select new |
 | `refresh_session_token` | `(session_key) -> TokenEntry?` | Re-select if current token unhealthy |
+| `refresh_tokens` | `async () -> None` | Reload committed database credentials before a run; remove disabled/deleted entries |
 | `release_session_token` | `(session_key) -> None` | Release pinned token |
 
-**Token Pinning**: Once a token is selected for a session, it's reused for the entire session unless it becomes unhealthy.
+**Token Pinning**: A selected database model remains pinned while enabled. Key and endpoint edits take effect on the next run, including existing sessions. When enabled UI models become available, file-default session pins are released so UI configuration can take effect.
 
 **Primary Token**: If `primary_token_id` is configured, it's always tried first if healthy.
+
+Enabled UI model configurations take precedence over file defaults. The current enabled database primary is retained; otherwise the first active model by priority becomes primary. Without enabled UI models, the configured file/database-token primary is restored. Runtime reload follows startup source precedence (model configurations, database tokens, file tokens) and fails the new run if credentials cannot be loaded or none remain.
+
+### Global Provider/Skill Model Bindings (`core/model_bindings.py`)
+
+`BindingTarget` identifies `provider`, `provider_skill` or `standalone_skill` with
+canonical Provider type/instance and registered Skill ID. `ModelBindingResolver`
+combines the committed policy, safe model catalog, current authorization and actual
+input capabilities. `resolve(target, authz=..., required_capabilities=...,
+admission=...)` returns a `BindingSelection`; its credential-bearing token fields
+remain internal and are excluded from diagnostic representations.
+
+Policy models use `db-model:<id>`, `db-token:<id>` or `file-token:<Token ID>` refs.
+Source-qualified runtime identities prevent same-named configurations from sharing
+credentials or cache entries. Saved policy responses include only safe
+`allowed_models` metadata, retaining missing refs for administrators to repair.
+
+`ProviderAdmission` is a server-created exact instance/user/run admission snapshot;
+it can retain activation admission for an existing workflow but cannot grant
+Provider access or Skill authorization. New tasks check activation afresh.
+`effective_provider_instances()` reloads committed instance configuration and
+activation overlays, including DB instances re-enabled after startup. Discovery
+and HTTP dispatch use that fresh view instead of resurrecting cached JSON values.
+
+Management endpoints are mounted below `/api/provider-management` and require
+`provider_management.view`, `enable_disable` or `configure_models` as appropriate.
+`manage_permissions` governs the module through Role Management. No policy means
+the established platform default behavior, including JSON-only deployments.
+
+`agent/skill_stage_context.py` keeps completed normalized outputs and tool pairs
+in session-owned task state. The public runner returns to its coordinator between
+Skills and passes complete evidence plus the original and follow-up requests to
+the next execution model. Internal context envelopes are not user chat turns.
+Prompt framing and coordinator guidance live in
+`templates/prompts/skill_stage_context.json`.
+
+A session pointer exposes an interrupted workflow as a continuation candidate;
+the typed planner must accept `CONTINUE_ACTIVE` before it is adopted. A completed
+workflow replays its committed answer; an interrupted stage with a potentially
+completed write reports an unknown outcome and requires reconciliation rather
+than automatically repeating the external action. This is stage recovery, not
+resumption of an in-flight model stream.
+
+Safe binding/start/completion events include stage and parent IDs, policy revision,
+model identity, selection reason and timestamps. Completed stage metadata links
+the existing per-call usage rows; it does not create another token counter.
+Provider text/visual bridges
+refresh grants and credentials for each acquisition and reuse the existing model
+usage hooks with a minimal actor/run dependency context. Browser credentials and
+authorization objects are not copied into bridge model-call dependencies.
 
 ### 3.8 Agent Instance Pool (`agent/agent_pool.py`)
 
@@ -945,9 +998,15 @@ Caches agent instances bound to specific tokens with per-instance concurrency co
 | `token_id` | `str` | Bound token ID |
 | `agent` | `Any` | PydanticAI Agent instance |
 | `concurrency_sem` | `asyncio.Semaphore` | Concurrency limiter |
+| `token` | `TokenEntry` | Private credential/configuration snapshot (omitted from repr) for cache invalidation |
 | `created_at` | `datetime` | Creation timestamp |
 
 **Property**: `cache_key` -Returns `"{agent_id}:{token_id}"`
+
+`get_or_create` reuses only instances whose token snapshot is unchanged. Changed credentials or endpoints create a new instance; in-flight runs retain their original instance and semaphore.
+
+Each run captures a credential fingerprint. Late failures and quota headers from
+an older credential cannot change the replacement credential's health state.
 
 **Class: `AgentInstancePool`**
 
@@ -1913,6 +1972,26 @@ that have already started.
 
 ### 11.4 Pydantic Schemas (`db/schemas.py`)
 
+Model usage is stored per native model request in `model_usage`, including
+planning passes, structured-output retries, execution, and automatic memory
+calls. The shared model-request hook snapshots the actual model, token name,
+masked Key suffix, action, duration, and authenticated user. It stores neither
+credentials nor prompt/response text. Collection errors do not change model
+results. Provider jobs polled with the same response ID contribute only the
+increment over their prior cumulative token counters, including resumed jobs.
+Records begin when this collector is installed.
+
+`GET /api/model-usage` requires authentication and always limits results to the
+current user, including for administrators. Optional `model`, `token_id`, and
+`model_config_id` filters apply to both the paginated `items` and the full-scope
+`summary`. `page` starts at 1 and `page_size` is capped at 100. Dates are UTC.
+Input and output counts use PydanticAI's normalized provider totals. Cache
+counts are included in input and reasoning counts in output. Missing usage
+may use the existing text-only character heuristic, marked `estimated`.
+Multimodal responses without reported usage and failed calls without a
+response are marked `unavailable` with nullable token counts. No billing
+amounts or provider quotas are inferred.
+
 Request/response schemas for API validation:
 
 | Schema | Purpose |
@@ -1970,7 +2049,7 @@ LLM provider configuration and failover/retry logic.
 | `max_tokens` | `int` | `8192` |
 | `reasoning` | `bool` | `False` |
 
-**Dataclass: `ProviderConfig`** -`provider`, `base_url`, `api_key`, `api_type` (openai/anthropic), `models: list[ModelDefinition]`
+**Dataclass: `ProviderConfig`** -`provider`, `base_url`, `api_key`, `api_type` (openai/anthropic/google), `models: list[ModelDefinition]`
 
 **Functions**:
 - `resolve_env(value: str) -> str` -Resolve `${VAR}` or `${VAR:default}` patterns
@@ -2123,6 +2202,16 @@ Vanilla JavaScript SPA with Deep Chat integration for the chat interface.
 | `channels.html` | Channel configuration management UI |
 
 ### 15.4 Testing
+
+The Models page combines database-managed `model_configs` with `file_models` from
+the loaded deployment configuration. The list API keeps database pagination and
+`total` unchanged; file entries are separately marked `source=config_file` and
+`read_only=true`, expose only masked credentials, and cannot be updated or
+deleted through management APIs. Missing file limits remain unset in the UI.
+
+The usage table shows cache-read tokens in its final column. Cache-write tokens
+and reported/estimated/unavailable provenance remain in expandable details;
+estimated totals retain a visible label in the main row.
 
 **Framework**: Jest with jsdom environment. Tests in `tests/frontend/**/*.test.js`.
 

@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
@@ -15,7 +17,10 @@ import app.atlasclaw.api.provider_info_routes as provider_info_routes_module
 import app.atlasclaw.core.config as config_module
 from app.atlasclaw.api.provider_info_routes import router as provider_info_router
 from app.atlasclaw.api.service_provider_schemas import (
+    ProviderSchemaDefinition,
+    ProviderSchemaField,
     clear_provider_schema_definitions,
+    register_provider_schema_definition,
 )
 from app.atlasclaw.auth.guards import AuthorizationContext, filter_provider_instances_for_authz
 from app.atlasclaw.auth.models import UserInfo
@@ -112,6 +117,122 @@ def test_available_instances_exposes_manifest_providers_and_skips_core_channels(
         params={"provider_type": "managed"},
     )
     assert filtered.json() == payload
+
+
+@pytest.mark.parametrize("configured", [False, True])
+def test_available_instances_includes_implicit_extension_runtime_default_and_permissions(
+    tmp_path,
+    monkeypatch,
+    configured,
+):
+    config_path = tmp_path / "atlasclaw.json"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ATLASCLAW_CONFIG", str(config_path))
+    service_providers = {
+        "audit-report": {
+            "default": {
+                "reports_dir": "./reports",
+                "standards_dir": "./standards",
+            }
+        }
+    } if configured else {}
+    config_path.write_text(json.dumps({
+        "workspace": {"path": ".atlasclaw"},
+        "service_providers": service_providers,
+    }), encoding="utf-8")
+    definition = ProviderSchemaDefinition(
+        provider_type="audit-report",
+        display_name="Audit Report",
+        fields=(ProviderSchemaField("reports_dir"), ProviderSchemaField("standards_dir")),
+        runtime_capabilities=("shared_library",),
+        operation_permissions=(
+            {
+                "id": "library.manage",
+                "label": {"en-US": "Manage library"},
+                "description": {"en-US": "Manage shared resources"},
+            },
+            {
+                "id": "library.access.manage",
+                "label": {"en-US": "Manage access"},
+                "description": {"en-US": "Assign shared resources to roles"},
+            },
+        ),
+        role_resource_scope={
+            "label": {"en-US": "Shared resources"},
+            "manager_operation": "library.access.manage",
+            "list_path": "/access/roles/{role_id}/standards",
+            "assign_path": "/standards/batch-access",
+        },
+        extension_only=True,
+    )
+    provider_context = SimpleNamespace(display_name="Audit Report")
+    registry = SimpleNamespace(
+        get_all_provider_schema_definitions=lambda: {"audit-report": definition},
+        get_provider_context=lambda provider_type: provider_context,
+        get_provider_http_routes=lambda provider_type: (object(),),
+        get_provider_http_capabilities=lambda provider_type: frozenset({"shared_library"}),
+    )
+    monkeypatch.setattr(
+        deps_context_module,
+        "_api_context",
+        SimpleNamespace(service_provider_registry=registry),
+    )
+    app = FastAPI()
+    app.include_router(provider_info_router, prefix="/api")
+
+    response = TestClient(app).get("/api/service-providers/available-instances")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["count"] == 1
+    assert payload["providers"] == [{
+        "provider_type": "audit-report",
+        "display_name": "Audit Report",
+        "instance_name": "default",
+        "base_url": "",
+        "auth_type": "",
+        "usage_hint": "",
+        "config_keys": ["reports_dir", "standards_dir"] if configured else [],
+        "operation_permissions": list(definition.operation_permissions),
+        "role_resource_scope": definition.role_resource_scope,
+    }]
+
+
+def test_available_instances_does_not_add_implicit_default_without_registered_runtime(
+    tmp_path,
+    monkeypatch,
+):
+    config_path = tmp_path / "atlasclaw.json"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ATLASCLAW_CONFIG", str(config_path))
+    config_path.write_text(
+        '{"workspace":{"path":".atlasclaw"},"service_providers":{}}',
+        encoding="utf-8",
+    )
+    definition = ProviderSchemaDefinition(
+        provider_type="stale-extension",
+        display_name="Stale Extension",
+        fields=(ProviderSchemaField("reports_dir"),),
+        extension_only=True,
+    )
+    registry = SimpleNamespace(
+        get_all_provider_schema_definitions=lambda: {"stale-extension": definition},
+        get_provider_context=lambda provider_type: SimpleNamespace(display_name="Stale Extension"),
+        get_provider_http_routes=lambda provider_type: (),
+        get_provider_http_capabilities=lambda provider_type: frozenset(),
+    )
+    monkeypatch.setattr(
+        deps_context_module,
+        "_api_context",
+        SimpleNamespace(service_provider_registry=registry),
+    )
+    app = FastAPI()
+    app.include_router(provider_info_router, prefix="/api")
+
+    response = TestClient(app).get("/api/service-providers/available-instances")
+
+    assert response.status_code == 200
+    assert response.json()["providers"] == []
 
 
 def test_provider_instance_tenant_filter_includes_owned_and_cross_tenant_instances():

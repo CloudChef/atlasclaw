@@ -85,6 +85,22 @@ AtlasClaw uses a hybrid storage approach combining file-system and relational da
 - MySQL pool pre-ping defaults to disabled for aiomysql compatibility; enable
   `database.pool_pre_ping` only for deployments where SQLAlchemy pre-ping is known to work
 - Provider configs merge: JSON config + DB entries, with DB taking precedence on same `(provider_type, instance_name)`
+- Model credentials are reloaded from committed database state before each agent
+  run. Enabled UI models take precedence over file defaults; updates replace the
+  cached agent on the next run without interrupting in-flight work. Disabled and
+  deleted database models are removed, while configured file tokens remain fallbacks.
+- Global Provider and Skill model policies are managed in the independent Provider
+  Management menu. Its four management permissions are assigned in Role Management;
+  execution still uses the current user's existing Provider/Skill grants.
+- Policies identify a Provider instance, its qualified Skill, or a standalone Skill.
+  Explicit models are concrete credential references, not names or file positions.
+  The Core resolver constrains defaults and failover to the compatible allowed set.
+- Skill/model transitions use task-local execution stages. Completed normalized
+  results and artifact references remain in the original task context; cached Agent
+  model objects are never modified to switch another user's request.
+
+The policy API, activation semantics, execution-stage context and validation cases
+are specified in [Provider/Skill model routing](provider-model-routing/design.md).
 
 ### 1.5 Multi-Channel Access
 
@@ -430,20 +446,26 @@ HTTP Request (POST /api/agent/run)
    - event: lifecycle, data: {phase: "end", metadata: {loop_index: 1, loop_reason: "tool_result_continuation"}}
 ```
 
-### Chat image input
+### Chat attachment input
 
-Web chat uses Deep Chat's native image attachments and PydanticAI `BinaryContent`.
+Web chat uses Deep Chat's native attachments and PydanticAI `BinaryContent`.
 `POST /api/chat/attachments` accepts authenticated multipart uploads for an owned
-session. `POST /api/agent/run` carries `attachment_ids` alongside the existing text
-message; images never become filesystem-path instructions or base64 transcript text.
-The existing planning and execution model calls receive the native visual input.
+session and supports images plus PDF, Word (.docx), TXT, Markdown, CSV and JSON.
+`POST /api/agent/run` carries `attachment_ids` alongside the existing text message;
+images never become filesystem-path instructions or base64 transcript text.
+
+Images are passed as native visual input. Documents stay real files: at send time
+they are materialized to `users/<user>/work_dir/uploads/<attachment-id>/<safe name>`
+and the prompt receives a bounded manifest (path, size, pages/paragraphs and at most
+8k characters of preview). The agent reads deeper content with `read` / `skill_exec`
+and on-demand skills such as `audit-report`; auditing workflows are never selected
+automatically, only when the user asks for one.
 
 Private files live in `users/<internal-user-id>/attachments/<uuid>`, with metadata
-in `chat_attachments` (migration 012, SQLite/MySQL). Content requests recheck user
-ownership. Drafts expire after 24 hours and are reclaimed on that user's next upload;
-bound images survive archived resets and are removed on permanent session deletion.
-Previews reuse the original image and the component's scaling, without a second
-thumbnail store. Missing history files render an explicit re-upload notice.
+in `chat_attachments` (migrations 012/013, SQLite/MySQL). Content requests recheck
+user ownership. Drafts expire after 24 hours and are reclaimed on that user's next
+upload; bound attachments survive archived resets and are removed on permanent
+session deletion. Missing history files render an explicit re-upload notice.
 
 `capabilities.vision` must be a boolean in both model configurations and JSON
 `model.tokens[]`. Database capabilities refresh for each image run, while JSON
@@ -644,6 +666,13 @@ roles, or revoking the token takes effect without issuing a replacement credenti
 Successful authentication updates non-secret last-use metadata and does not propagate
 the plaintext into runtime `UserInfo.raw_token`.
 
+AtlasClaw local JWT sessions use sliding expiry: a successful authenticated API
+request renews the session to the configured `auth.jwt.expires_minutes` lifetime
+and returns it in the `AtlasClaw-Authenticate` response header and configured
+HttpOnly auth cookie. Renewal keeps the original login time and identity claims;
+an expired session is rejected and cannot be revived. Upstream SSO tokens and
+opaque API access tokens are not renewed.
+
 Token management requires administrator authentication other than an API token.
 API-token authentication is rejected with 403 for create, list, and revoke operations, which
 prevents a stolen integration token from minting or managing replacement credentials.
@@ -703,7 +732,8 @@ provider package contains:
 |- PROVIDER.md          # Documentation + LLM context (frontmatter)
 |- provider.schema.json # Config schema and runtime capability declarations
 |- runtime-api.json     # Optional provider-owned HTTP route declarations
-|- http_runtime.py      # Optional HTTP handlers named by runtime-api.json
+|- api/                  # Optional HTTP handlers named by runtime-api.json
+|- ui/                   # Optional provider pages declared in extensions.ui
 \- skills/
    |- skill-name/
    |  |- SKILL.md       # Skill documentation + frontmatter
@@ -720,16 +750,19 @@ descriptors.
 **Provider HTTP APIs**: Core exposes one generic dispatcher at
 `/api/providers/{provider_type}/{provider_instance}/{runtime_path}`. The dispatcher
 authenticates the caller, enforces provider-instance access and the manifest's
-`admin` or `provider_user` policy, applies a 128 MiB ceiling to actual received body
+`admin` or authenticated-user policy, applies a 256 MiB ceiling to actual received body
 bytes through a disk-backed spool before invoking the provider handler. Ambiguous route templates are rejected, and
 capability-filtered discovery exposes only successfully registered handlers. Request
 parsing, domain validation, transformations, and business behavior remain in the
-provider. Runtime API registration is independent from Skill and Tool registration; a
-REST handler and a Tool may share a provider service, but REST never calls a Skill or
-Tool as an intermediary.
+provider. Runtime API registration is independent from Skill and Tool registration.
+Agent-backed workflows use `context.host.agent` for user-scoped routing or to invoke
+an explicitly selected skill. Host Services also supplies per-user `data_dir` and
+provider-wide `shared_data_dir`.
 
-Provider handlers return eager JSON values; streaming or delayed `Response` objects
-are outside this runtime contract so Core can close the request spool deterministically.
+Provider handlers return eager JSON values or a materialized `Response` on
+`response: "binary"` routes. This lets Core close the request spool deterministically.
+See the [Provider Extension Standard](./PROVIDER-EXTENSION-STANDARD.md) for the
+package layout, UI bridge, and Host Services contract.
 
 **Instance Awareness**: A single provider type (e.g., "my-provider") can have
 multiple instances (e.g., "production", "staging"). `ServiceProviderRegistry`

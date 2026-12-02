@@ -14,6 +14,7 @@ import { installAuthFetchInterceptor, checkAuth } from './auth.js'
 import { loadConfig, stripBasePath, buildAppUrl } from './config.js'
 import { initI18n, updatePageTranslations, updateContainerTranslations } from './i18n.js'
 import { renderSidebar, updateSidebarActive } from './components/sidebar.js'
+import { setupProviderNav } from './components/provider-nav.js'
 import { renderHeader, updateHeaderTitle, updateHeaderTitleText } from './components/header.js'
 import { showToast } from './components/toast.js'
 import { getAgentInfo } from './api-client.js?v=32'
@@ -23,7 +24,8 @@ import {
   canAccessChannelManagement,
   canAccessModelManagement,
   canAccessRoleManagement,
-  canAccessUserManagement
+  canAccessUserManagement,
+  canAccessProviderManagement
 } from './permissions.js'
 
 const SCRIPT_VERSION = '51'
@@ -67,6 +69,20 @@ const routes = [
     title: 'model.pageTitle'
   },
   {
+    path: '/admin/providers',
+    loader: () => import(`./pages/provider-management.js?v=${SCRIPT_VERSION}`),
+    auth: true,
+    accessCheck: canAccessProviderManagement,
+    accessDeniedMessage: 'Access denied. You do not have permission to view Provider Management.',
+    title: 'providerManagement.title'
+  },
+  {
+    path: '/ext/:providerType/:navId',
+    loader: () => import(`./pages/provider-extension.js?v=${SCRIPT_VERSION}`),
+    auth: true,
+    title: 'ext.title'
+  },
+  {
     path: '/admin/users',
     loader: () => import(`./pages/admin-users.js?v=${SCRIPT_VERSION}`),
     auth: true,
@@ -90,7 +106,8 @@ let currentAgentInfo = null
 const ROUTE_STYLES = [
   { match: /^\/admin\/users\/?$/, id: 'admin-users-page-css', href: '/styles/admin-users.css' },
   { match: /^\/account\/?$/, id: 'account-settings-page-css', href: '/styles/account-settings.css' },
-  { match: /^\/models\/?$/, id: 'models-page-css', href: '/styles/models.css' }
+  { match: /^\/models\/?$/, id: 'models-page-css', href: '/styles/models.css' },
+  { match: /^\/admin\/providers\/?$/, id: 'provider-management-page-css', href: '/styles/provider-management.css' }
 ]
 
 /**
@@ -180,6 +197,10 @@ export async function initApp() {
 
     if (sidebarContainer) {
       renderSidebar(sidebarContainer, { authInfo })
+      const providerNavContainer = document.getElementById('sidebar-provider-nav')
+      if (providerNavContainer) {
+        setupProviderNav(providerNavContainer, window.location.pathname)
+      }
     }
 
     if (headerContainer) {
@@ -218,6 +239,10 @@ export async function initApp() {
         const pageContent = document.getElementById('page-content')
         if (pageContent) {
           updateContainerTranslations(pageContent)
+        }
+        const providerNav = document.getElementById('sidebar-provider-nav')
+        if (providerNav) {
+          setupProviderNav(providerNav, window.location.pathname)
         }
       }
     })

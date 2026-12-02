@@ -31,6 +31,14 @@ const buildProvidersPermission = (overrides = {}, managePermissions = false, ext
   provider_permissions: buildProviderPermissions(overrides, extraPermissions)
 })
 
+const buildProviderManagementPermission = (overrides = {}) => ({
+  view: false,
+  enable_disable: false,
+  configure_models: false,
+  manage_permissions: false,
+  ...overrides
+})
+
 const buildSkillPermissions = (overrides = {}) => [
   { skill_id: 'jira-manager', skill_name: 'jira-manager', description: 'Jira integration', runtime_enabled: true, authorized: true, enabled: true },
   { skill_id: 'confluence', skill_name: 'confluence', description: 'Confluence integration', runtime_enabled: true, authorized: true, enabled: true },
@@ -72,6 +80,7 @@ const installMemorySkillCatalogFetchMock = () => {
 const buildAdminPermissions = () => ({
   skills: { module_permissions: { view: true, enable_disable: true, manage_permissions: true }, allow_all: true, skill_permissions: buildSkillPermissions() },
   providers: buildProvidersPermission({}, true, [], true),
+  provider_management: buildProviderManagementPermission({ view: true, enable_disable: true, configure_models: true, manage_permissions: true }),
   channels: buildChannelsPermission({}, true, [], true),
   tokens: { view: true, create: true, edit: true, delete: true, manage_permissions: true },
   agent_configs: { view: true, create: true, edit: true, delete: true, manage_permissions: true },
@@ -113,6 +122,17 @@ describe('role management page', () => {
     global.fetch = jest.fn((url, options = {}) => {
       const target = String(url)
 
+      if (target.includes('/locales/')) {
+        const locale = target.includes('zh-CN') ? 'zh-CN' : 'en-US'
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({
+            roles: { scopePanel: { pageSize: locale === 'zh-CN' ? '每页资源数' : 'Resources per page' } }
+          })
+        })
+      }
+
       if (target === '/api/auth/me') {
         return Promise.resolve({
           ok: true,
@@ -147,7 +167,18 @@ describe('role management page', () => {
                 instance_name: 'default',
                 base_url: 'https://cmp.example.com',
                 auth_type: ['provider_token', 'user_token'],
-                config_keys: []
+                config_keys: [],
+                operation_permissions: [
+                  { id: 'library.manage', label: { 'en-US': 'Manage library', 'zh-CN': '管理资料库' }, description: { 'en-US': 'Manage shared resources', 'zh-CN': '管理共享资料' } },
+                  { id: 'library.tags.manage', label: { 'en-US': 'Manage tags', 'zh-CN': '管理标签' }, description: { 'en-US': 'Manage resource tags', 'zh-CN': '管理资料标签' } }
+                ],
+                role_resource_scope: {
+                  label: { 'en-US': 'Shared resources', 'zh-CN': '共享资料' },
+                  manager_operation: 'library.access.manage',
+                  list_path: '/access/roles/{role_id}/standards',
+                  assign_path: '/standards/batch-access',
+                  tags_path: '/tags'
+                }
               },
               {
                 provider_type: 'jira',
@@ -174,6 +205,43 @@ describe('role management page', () => {
         })
       }
 
+      if (target.startsWith('/api/providers/smartcmp/default/access/roles/role-ops/standards?')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({
+            items: [
+              { id: 'standard-1', file_name: 'Policy.docx', assigned: false, tags: [{ id: 'tag-1', name: 'Finance' }] },
+              { id: 'standard-2', file_name: 'Procedure.docx', assigned: true, tags: [{ id: 'tag-1', name: 'Finance' }] },
+              { id: 'standard-fail', file_name: 'Restricted.docx', assigned: false, tags: [{ id: 'tag-1', name: 'Finance' }] }
+            ],
+            total: 3,
+            assigned_count: 0
+          })
+        })
+      }
+
+      if (target === '/api/providers/smartcmp/default/tags') {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ items: [{ id: 'tag-1', name: 'Finance' }] })
+        })
+      }
+
+      if (target === '/api/providers/smartcmp/default/standards/batch-access' && options.method === 'POST') {
+        const payload = JSON.parse(options.body)
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({
+            items: payload.ids.map(id => ({ id, success: id !== 'standard-fail', message: id === 'standard-fail' ? 'missing' : '' })),
+            succeeded: payload.ids.filter(id => id !== 'standard-fail').length,
+            failed: payload.ids.filter(id => id === 'standard-fail').length
+          })
+        })
+      }
+
       if (target === '/api/roles?page=1&page_size=100' && (!options.method || options.method === 'GET')) {
         return Promise.resolve({
           ok: true,
@@ -190,6 +258,7 @@ describe('role management page', () => {
                 permissions: {
                   skills: { module_permissions: { view: true, enable_disable: true, manage_permissions: true }, allow_all: true, skill_permissions: buildSkillPermissions() },
                   providers: buildProvidersPermission({}, true, [], true),
+                  provider_management: buildProviderManagementPermission({ view: true, enable_disable: true, configure_models: true, manage_permissions: true }),
                   channels: buildChannelsPermission({}, true, [], true),
                   tokens: { view: true, create: true, edit: true, delete: true, manage_permissions: true },
                   agent_configs: { view: true, create: true, edit: true, delete: true, manage_permissions: true },
@@ -209,6 +278,7 @@ describe('role management page', () => {
                 permissions: {
                   skills: { module_permissions: { view: false, enable_disable: false, manage_permissions: false }, allow_all: false, skill_permissions: buildSkillPermissions() },
                   providers: buildProvidersPermission(),
+                  provider_management: buildProviderManagementPermission(),
                   channels: buildChannelsPermission(),
                   tokens: { view: false, create: false, edit: false, delete: false, manage_permissions: false },
                   agent_configs: { view: false, create: false, edit: false, delete: false, manage_permissions: false },
@@ -237,10 +307,11 @@ describe('role management page', () => {
                   providers: {
                     module_permissions: { manage_permissions: false },
                     provider_permissions: buildProviderPermissions(
-                      { 'jira::prod': { allowed: false } },
+                      { 'smartcmp::default': { operations: ['library.manage'] }, 'jira::prod': { allowed: false } },
                       [{ provider_type: 'ghost', display_name: 'Ghost', instance_name: 'old', allowed: true }]
                     )
                   },
+                  provider_management: buildProviderManagementPermission(),
                   channels: buildChannelsPermission(
                     { feishu: { allowed: false } },
                     false,
@@ -555,6 +626,27 @@ describe('role management page', () => {
     expect(container.querySelector('[data-module-toggle="roles"][data-permission-toggle="manage_permissions"]').disabled).toBe(true)
   })
 
+  test('roles.view alone cannot grant shared provider resource access', async () => {
+    mockCheckAuthUser = {
+      username: 'role-viewer-with-provider-module-access',
+      is_admin: false,
+      permissions: {
+        roles: { view: true, create: false, edit: false, delete: false, manage_permissions: false },
+        providers: buildProvidersPermission({
+          'smartcmp::default': { operations: ['library.manage'] }
+        }, true)
+      }
+    }
+    const page = await import('../../app/frontend/scripts/pages/role-management.js')
+    const container = document.getElementById('page-root')
+
+    await page.mount(container)
+    container.querySelector('[data-role-select="role-ops"]').click()
+    container.querySelector('[data-module-id="providers"]').click()
+
+    expect(container.querySelector('[data-provider-scope="smartcmp::default"]').disabled).toBe(true)
+  })
+
   test('module permission managers can only edit governed modules', async () => {
     mockCheckAuthUser = {
       username: 'channel-governor',
@@ -639,10 +731,101 @@ describe('role management page', () => {
     const payload = JSON.parse(putCall[1].body)
     expect(payload.permissions.providers.allow_all).toBe(false)
     expect(payload.permissions.providers.provider_permissions).toEqual([
-      { provider_type: 'smartcmp', instance_name: 'default', allowed: false },
-      { provider_type: 'jira', instance_name: 'prod', allowed: false }
+      { provider_type: 'smartcmp', instance_name: 'default', allowed: false, operations: ['library.manage'] },
+      { provider_type: 'jira', instance_name: 'prod', allowed: false, operations: [] }
     ])
     expect(payload.permissions.providers.provider_permissions.map(provider => provider.provider_type)).not.toContain('ghost')
+  })
+
+  test('provider_management exposes four direct permissions and saves without changing runtime grants', async () => {
+    const page = await import('../../app/frontend/scripts/pages/role-management.js')
+    const container = document.getElementById('page-root')
+
+    await page.mount(container)
+    container.querySelector('[data-role-select="role-ops"]').click()
+    container.querySelector('[data-module-id="provider_management"]').click()
+
+    const toggles = [...container.querySelectorAll('[data-module-toggle="provider_management"][data-permission-toggle]')]
+    expect(toggles.map(toggle => toggle.getAttribute('data-permission-toggle')).sort()).toEqual([
+      'configure_models', 'enable_disable', 'manage_permissions', 'view'
+    ])
+    const configureModels = container.querySelector('[data-module-toggle="provider_management"][data-permission-toggle="configure_models"]')
+    expect(configureModels.checked).toBe(false)
+    configureModels.checked = true
+    configureModels.dispatchEvent(new Event('change', { bubbles: true }))
+
+    container.querySelector('#saveRoleChanges').click()
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    const putCall = global.fetch.mock.calls.find(([url, options]) => url === '/api/roles/role-ops' && options?.method === 'PUT')
+    expect(putCall).toBeDefined()
+    const payload = JSON.parse(putCall[1].body)
+    expect(payload.permissions.provider_management).toEqual({
+      view: false,
+      enable_disable: false,
+      configure_models: true,
+      manage_permissions: false
+    })
+    expect(payload.permissions.providers.provider_permissions).toEqual([
+      { provider_type: 'smartcmp', instance_name: 'default', allowed: true, operations: ['library.manage'] },
+      { provider_type: 'jira', instance_name: 'prod', allowed: false, operations: [] }
+    ])
+    expect(payload.permissions.skills.skill_permissions).toEqual(expect.arrayContaining([
+      expect.objectContaining({ skill_id: 'jira-manager', authorized: true, enabled: true }),
+      expect.objectContaining({ skill_id: 'confluence', authorized: false, enabled: false })
+    ]))
+  })
+
+  test('builtin admin provider_management rights are read-only', async () => {
+    const page = await import('../../app/frontend/scripts/pages/role-management.js')
+    const container = document.getElementById('page-root')
+
+    await page.mount(container)
+    container.querySelector('[data-role-select="role-admin"]').click()
+    container.querySelector('[data-module-id="provider_management"]').click()
+
+    const toggles = [...container.querySelectorAll('[data-module-toggle="provider_management"][data-permission-toggle]')]
+    expect(toggles.map(toggle => toggle.getAttribute('data-permission-toggle')).sort()).toEqual([
+      'configure_models', 'enable_disable', 'manage_permissions', 'view'
+    ])
+    expect(toggles.every(toggle => toggle.disabled)).toBe(true)
+    expect(toggles.every(toggle => toggle.checked)).toBe(true)
+  })
+
+  test('builtin user provider management rights require module permission governance', async () => {
+    mockCheckAuthUser = {
+      username: 'role-viewer',
+      is_admin: false,
+      permissions: { roles: { view: true, create: false, edit: false, delete: false, manage_permissions: false } }
+    }
+    let page = await import('../../app/frontend/scripts/pages/role-management.js')
+    let container = document.getElementById('page-root')
+    await page.mount(container)
+    container.querySelector('[data-role-select="role-user"]').click()
+    container.querySelector('[data-module-id="provider_management"]').click()
+    expect([...container.querySelectorAll('[data-module-toggle="provider_management"][data-permission-toggle]')].every(toggle => toggle.disabled)).toBe(true)
+    await page.unmount()
+
+    mockCheckAuthUser = {
+      username: 'provider-management-governor',
+      is_admin: false,
+      permissions: { provider_management: { manage_permissions: true } }
+    }
+    page = await import('../../app/frontend/scripts/pages/role-management.js')
+    container = document.getElementById('page-root')
+    await page.mount(container)
+    container.querySelector('[data-role-select="role-user"]').click()
+    container.querySelector('[data-module-id="provider_management"]').click()
+    const configureModels = container.querySelector('[data-module-toggle="provider_management"][data-permission-toggle="configure_models"]')
+    expect(configureModels.disabled).toBe(false)
+    configureModels.checked = true
+    configureModels.dispatchEvent(new Event('change', { bubbles: true }))
+    container.querySelector('#saveRoleChanges').click()
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    const putCall = global.fetch.mock.calls.find(([url, options]) => url === '/api/roles/role-user' && options?.method === 'PUT')
+    expect(putCall).toBeDefined()
+    expect(JSON.parse(putCall[1].body).permissions.provider_management.configure_models).toBe(true)
   })
 
   test('channels module saves explicit channel type allowlist', async () => {
@@ -842,8 +1025,8 @@ describe('role management page', () => {
     const payload = JSON.parse(putCall[1].body)
     expect(payload.permissions.providers.allow_all).toBe(false)
     expect(payload.permissions.providers.provider_permissions).toEqual([
-      { provider_type: 'smartcmp', instance_name: 'default', allowed: true },
-      { provider_type: 'jira', instance_name: 'prod', allowed: false }
+      { provider_type: 'smartcmp', instance_name: 'default', allowed: true, operations: [] },
+      { provider_type: 'jira', instance_name: 'prod', allowed: false, operations: [] }
     ])
   })
 
@@ -1148,8 +1331,8 @@ describe('role management page', () => {
       module_permissions: { manage_permissions: false },
       allow_all: false,
       provider_permissions: [
-        { provider_type: 'smartcmp', instance_name: 'default', allowed: true },
-        { provider_type: 'jira', instance_name: 'prod', allowed: false }
+        { provider_type: 'smartcmp', instance_name: 'default', allowed: true, operations: ['library.manage'] },
+        { provider_type: 'jira', instance_name: 'prod', allowed: false, operations: [] }
       ]
     })
     expect(payload.permissions.providers.provider_permissions.map(provider => provider.provider_type)).not.toContain('ghost')
@@ -1163,6 +1346,128 @@ describe('role management page', () => {
       ]
     })
     expect(payload.permissions.channels.channel_permissions.map(channel => channel.channel_type)).not.toContain('ghost')
+  })
+
+  test('operation toggles grant and revoke declared permissions while preserving other role permissions', async () => {
+    const page = await import('../../app/frontend/scripts/pages/role-management.js')
+    const container = document.getElementById('page-root')
+
+    await page.mount(container)
+    container.querySelector('[data-role-select="role-ops"]').click()
+    container.querySelector('[data-module-id="providers"]').click()
+
+    const manageLibrary = container.querySelector('[data-provider-operation="library.manage"]')
+    const manageTags = container.querySelector('[data-provider-operation="library.tags.manage"]')
+    expect(manageLibrary.checked).toBe(true)
+    manageLibrary.checked = false
+    manageLibrary.dispatchEvent(new Event('change', { bubbles: true }))
+    container.querySelector('[data-provider-operation="library.tags.manage"]').checked = true
+    container.querySelector('[data-provider-operation="library.tags.manage"]').dispatchEvent(new Event('change', { bubbles: true }))
+    container.querySelector('#saveRoleChanges').click()
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    const putCall = global.fetch.mock.calls.find(([url, options]) => url === '/api/roles/role-ops' && options?.method === 'PUT')
+    const payload = JSON.parse(putCall[1].body)
+    expect(payload.permissions.providers.provider_permissions[0].operations).toEqual(['library.tags.manage'])
+    expect(payload.permissions.skills.module_permissions.view).toBe(true)
+    expect(payload.permissions.tokens.view).toBe(true)
+  })
+
+  test.each([
+    ['zh-CN', '管理资料库', '共享资料', '每页资源数'],
+    ['en-US', 'Manage library', 'Shared resources', 'Resources per page']
+  ])('provider metadata follows the active %s locale when document lang is English', async (locale, operationLabel, scopeLabel, pageSizeLabel) => {
+    document.documentElement.lang = 'en-US'
+    const i18n = await import('../../app/frontend/scripts/i18n.js')
+    await i18n.loadLocale(locale)
+    const page = await import('../../app/frontend/scripts/pages/role-management.js')
+    const container = document.getElementById('page-root')
+
+    await page.mount(container)
+    container.querySelector('[data-role-select="role-ops"]').click()
+    container.querySelector('[data-module-id="providers"]').click()
+
+    expect(container.textContent).toContain(operationLabel)
+    container.querySelector('[data-provider-scope="smartcmp::default"]').click()
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    expect(container.textContent).toContain(scopeLabel)
+    expect(container.querySelector('[data-scope-page-size]').getAttribute('aria-label')).toBe(pageSizeLabel)
+  })
+
+  test('shared resource scope panel searches and submits role grants', async () => {
+    const page = await import('../../app/frontend/scripts/pages/role-management.js')
+    const container = document.getElementById('page-root')
+
+    await page.mount(container)
+    container.querySelector('[data-role-select="role-ops"]').click()
+    container.querySelector('[data-module-id="providers"]').click()
+    container.querySelector('[data-provider-scope="smartcmp::default"]').click()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(container.textContent).toContain('Policy.docx')
+
+    const item = container.querySelector('[data-scope-item="standard-1"]')
+    item.checked = true
+    item.dispatchEvent(new Event('change', { bubbles: true }))
+    container.querySelector('[data-scope-save]').click()
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    const accessCall = global.fetch.mock.calls.find(([url, options]) => (
+      url === '/api/providers/smartcmp/default/standards/batch-access' && options?.method === 'POST'
+    ))
+    expect(JSON.parse(accessCall[1].body)).toEqual({
+      ids: ['standard-1'],
+      add_role_ids: ['role-ops'],
+      remove_role_ids: []
+    })
+  })
+
+  test('partial assignment failures keep failed selections available for retry', async () => {
+    const page = await import('../../app/frontend/scripts/pages/role-management.js')
+    const container = document.getElementById('page-root')
+    await page.mount(container)
+    container.querySelector('[data-role-select="role-ops"]').click()
+    container.querySelector('[data-module-id="providers"]').click()
+    container.querySelector('[data-provider-scope="smartcmp::default"]').click()
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    const failedItem = container.querySelector('[data-scope-item="standard-fail"]')
+    failedItem.checked = true
+    failedItem.dispatchEvent(new Event('change', { bubbles: true }))
+    container.querySelector('[data-scope-save]').click()
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    expect(container.textContent).toContain('missing')
+    expect(container.querySelector('[data-scope-item="standard-fail"]').checked).toBe(true)
+    expect(container.querySelector('[data-scope-save]').disabled).toBe(false)
+  })
+
+  test('pending scope changes keep the original role when the editor switches roles during save', async () => {
+    const page = await import('../../app/frontend/scripts/pages/role-management.js')
+    const container = document.getElementById('page-root')
+    await page.mount(container)
+    container.querySelector('[data-role-select="role-ops"]').click()
+    container.querySelector('[data-module-id="providers"]').click()
+    container.querySelector('[data-provider-scope="smartcmp::default"]').click()
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    const grant = container.querySelector('[data-scope-item="standard-1"]')
+    grant.checked = true
+    grant.dispatchEvent(new Event('change', { bubbles: true }))
+    const revoke = container.querySelector('[data-scope-item="standard-2"]')
+    revoke.checked = false
+    revoke.dispatchEvent(new Event('change', { bubbles: true }))
+    container.querySelector('[data-scope-save]').click()
+    container.querySelector('[data-role-select="role-user"]').click()
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    const calls = global.fetch.mock.calls.filter(([url, options]) => (
+      url === '/api/providers/smartcmp/default/standards/batch-access' && options?.method === 'POST'
+    ))
+    expect(calls.slice(-2).map(([, options]) => JSON.parse(options.body))).toEqual([
+      { ids: ['standard-1'], add_role_ids: ['role-ops'], remove_role_ids: [] },
+      { ids: ['standard-2'], add_role_ids: [], remove_role_ids: ['role-ops'] }
+    ])
   })
 
   test('delete modal stays hidden until a custom role opens it', async () => {

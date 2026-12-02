@@ -36,6 +36,23 @@ logger = logging.getLogger(__name__)
 _MARKDOWN_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)\s]+)\)")
 
 
+def _ensure_complete_final_model_response(messages: Any) -> None:
+    """Reject a final model response marked as truncated or filtered."""
+    if not isinstance(messages, (list, tuple)):
+        return
+    for message in reversed(messages):
+        if message is None:
+            continue
+        kind = message.get("kind") if isinstance(message, dict) else getattr(message, "kind", None)
+        is_assistant_dict = isinstance(message, dict) and message.get("role") in {"assistant", "model"}
+        if kind == "response" or is_assistant_dict or type(message).__name__ == "ModelResponse":
+            reason = message.get("finish_reason") if isinstance(message, dict) else getattr(message, "finish_reason", None)
+            value = getattr(reason, "value", reason)
+            if str(value or "").lower() in {"length", "content_filter", "error"}:
+                raise RuntimeError(f"Model response is incomplete (finish_reason={value})")
+            return
+
+
 class RunnerExecutionFlowPostMixin:
     """Finalize runner output, evidence checks, and recovery responses."""
 
@@ -233,16 +250,18 @@ class RunnerExecutionFlowPostMixin:
                 # service and must never change or delay the user-visible reply.
                 _log_step("post_success_auto_memory_start")
                 try:
-                    result = await auto_memory.write_after_success(
-                        deps=deps,
-                        session_key=session_key,
-                        run_id=run_id,
-                        user_message=user_message,
-                        assistant_message=final_assistant,
-                        final_messages=final_messages,
-                        run_single=getattr(self, "run_single", None),
-                        agent=state.get("runtime_agent") or getattr(self, "agent", None),
-                    )
+                    from app.atlasclaw.agent.model_usage import usage_action
+                    with usage_action("memory"):
+                        result = await auto_memory.write_after_success(
+                            deps=deps,
+                            session_key=session_key,
+                            run_id=run_id,
+                            user_message=user_message,
+                            assistant_message=final_assistant,
+                            final_messages=final_messages,
+                            run_single=getattr(self, "run_single", None),
+                            agent=state.get("runtime_agent") or getattr(self, "agent", None),
+                        )
                     diagnostics = getattr(result, "diagnostics", {}) or {}
                     if not isinstance(diagnostics, dict):
                         diagnostics = {}
@@ -679,13 +698,31 @@ class RunnerExecutionFlowPostMixin:
         user_message = state.get("user_message")
         system_prompt = state.get("system_prompt")
         deps = state.get("deps")
-        persist_user_metadata = self._persist_user_message_metadata_from_deps(deps)
+        extra = getattr(deps, "extra", {})
+        omit_internal_user = bool(
+            isinstance(extra, dict)
+            and extra.get("_skill_stage_internal_turn") is True
+            and not str(user_message or "").strip()
+        )
+        persist_user_metadata = (
+            {}
+            if omit_internal_user
+            else self._persist_user_message_metadata_from_deps(deps)
+        )
+        if (
+            not omit_internal_user
+            and str(user_message or "").strip()
+            and isinstance(extra, dict)
+            and extra.get("_skill_stage_internal_turn") is True
+        ):
+            persist_user_metadata.pop("visible_user_turn", None)
         try:
             raw_final_messages = agent_run.all_messages()
         except Exception:
             raw_final_messages = list(state.get("message_history") or []) + [
                 {"role": "user", "content": user_message}
             ]
+        _ensure_complete_final_model_response(raw_final_messages)
         runtime_final_messages = self.history.normalize_messages(raw_final_messages)
         final_messages = self._merge_runtime_messages_with_session_prefix(
             session_message_history=state.get("session_message_history") or [],
@@ -914,6 +951,7 @@ class RunnerExecutionFlowPostMixin:
                 clear_tool_planning_text=tool_execution_required,
                 persist_user_message=user_message,
                 persist_user_metadata=persist_user_metadata,
+                omit_user_prompts=omit_internal_user,
             )
             await session_manager.persist_transcript(session_key, safe_messages)
             await self.runtime_events.trigger_run_context_ready(
@@ -1185,7 +1223,20 @@ class RunnerExecutionFlowPostMixin:
             clear_tool_planning_text=tool_execution_required,
             persist_user_message=user_message,
             persist_user_metadata=persist_user_metadata,
+            omit_user_prompts=omit_internal_user,
         )
+        if isinstance(getattr(deps, "extra", None), dict) and isinstance(
+            deps.extra.get("_skill_stage_descriptor"), dict
+        ):
+            stage_segment = persist_messages[persist_run_output_start_index:]
+            deps.extra["_skill_stage_latest_messages"] = [
+                dict(message)
+                for message in stage_segment
+                if isinstance(message, dict)
+                and str(message.get("role", "") or "").strip().lower()
+                in {"assistant", "tool", "toolresult", "tool_result"}
+            ]
+            deps.extra["_skill_stage_final_output"] = final_assistant
 
         if not assistant_output_streamed and final_assistant and not should_block_assistant_emit:
             state.get("thinking_emitter").assistant_emitted = True
@@ -1361,6 +1412,7 @@ class RunnerExecutionFlowPostMixin:
                     clear_tool_planning_text=tool_execution_required,
                     persist_user_message=user_message,
                     persist_user_metadata=persist_user_metadata,
+                    omit_user_prompts=omit_internal_user,
                 )
                 if not assistant_output_streamed:
                     thinking_emitter = state.get("thinking_emitter")
@@ -1400,6 +1452,7 @@ class RunnerExecutionFlowPostMixin:
                     clear_tool_planning_text=tool_execution_required,
                     persist_user_message=user_message,
                     persist_user_metadata=persist_user_metadata,
+                    omit_user_prompts=omit_internal_user,
                 )
                 await session_manager.persist_transcript(session_key, safe_messages)
                 await self.runtime_events.trigger_run_context_ready(
@@ -1468,6 +1521,7 @@ class RunnerExecutionFlowPostMixin:
                         clear_tool_planning_text=tool_execution_required,
                         persist_user_message=user_message,
                         persist_user_metadata=persist_user_metadata,
+                        omit_user_prompts=omit_internal_user,
                     )
                     if not assistant_output_streamed:
                         state.get("thinking_emitter").assistant_emitted = True
@@ -1498,6 +1552,7 @@ class RunnerExecutionFlowPostMixin:
                                 clear_tool_planning_text=tool_execution_required,
                                 persist_user_message=user_message,
                                 persist_user_metadata=persist_user_metadata,
+                                omit_user_prompts=omit_internal_user,
                             )
                             if not assistant_output_streamed:
                                 state.get("thinking_emitter").assistant_emitted = True
@@ -1527,6 +1582,7 @@ class RunnerExecutionFlowPostMixin:
                     clear_tool_planning_text=tool_execution_required,
                     persist_user_message=user_message,
                     persist_user_metadata=persist_user_metadata,
+                    omit_user_prompts=omit_internal_user,
                 )
                 await session_manager.persist_transcript(session_key, safe_messages)
                 await self.runtime_events.trigger_run_context_ready(

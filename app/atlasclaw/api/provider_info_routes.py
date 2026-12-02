@@ -21,6 +21,8 @@ from app.atlasclaw.auth.guards import (
 from app.atlasclaw.api.service_provider_schemas import (
     get_provider_schema_catalog,
     get_provider_schema_definition,
+    is_authless_extension_provider,
+    _is_blank,
     normalize_provider_auth_type_chain,
     serialize_provider_auth_type,
 )
@@ -77,7 +79,7 @@ async def fetch_provider_models(body: FetchModelsRequest):
     api_key = body.api_key
     api_type = preset.api_type
 
-    if not base_url or not api_key:
+    if not api_key or (not base_url and api_type != "google"):
         return {"models": PROVIDER_MODELS.get(body.provider, []), "source": "preset"}
 
     try:
@@ -91,7 +93,8 @@ async def fetch_provider_models(body: FetchModelsRequest):
             }
             url = f"{base_url.rstrip('/')}/v1/models"
         elif api_type == "google":
-            url = f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}"
+            headers = {"x-goog-api-key": api_key}
+            url = "https://generativelanguage.googleapis.com/v1beta/models"
         else:
             headers = {"Authorization": f"Bearer {api_key}"}
             clean_url = base_url.rstrip("/")
@@ -225,6 +228,9 @@ def _normalize_instance_auth_type(
     instance_config: dict[str, Any],
 ) -> str | list[str] | None:
     """Return the public auth_type payload or None when the instance is invalid."""
+    definition = get_provider_schema_definition(provider_type)
+    if is_authless_extension_provider(definition) and _is_blank(instance_config.get("auth_type")):
+        return ""
     try:
         # The available-instances API is the first frontend-facing validation
         # boundary; bad auth_type values are logged and excluded from the UI.
@@ -242,6 +248,37 @@ def _normalize_instance_auth_type(
             exc,
         )
         return None
+
+
+def _include_registered_extension_runtime_defaults(
+    service_providers: dict[str, Any],
+) -> None:
+    """Add implicit defaults only for extension-only providers with registered HTTP routes."""
+    try:
+        from app.atlasclaw.api.deps_context import get_api_context
+
+        registry = getattr(get_api_context(), "service_provider_registry", None)
+    except Exception:
+        return
+    definitions_getter = getattr(registry, "get_all_provider_schema_definitions", None)
+    routes_getter = getattr(registry, "get_provider_http_routes", None)
+    if not callable(definitions_getter) or not callable(routes_getter):
+        return
+    definitions = definitions_getter()
+    if not isinstance(definitions, dict):
+        return
+    for provider_type, definition in definitions.items():
+        if not bool(getattr(definition, "extension_only", False)):
+            continue
+        try:
+            routes = routes_getter(provider_type)
+        except Exception:
+            continue
+        if not routes:
+            continue
+        provider_instances = service_providers.setdefault(str(provider_type), {})
+        if isinstance(provider_instances, dict):
+            provider_instances.setdefault("default", {})
 
 
 def _has_provider_catalog_governance(authz: AuthorizationContext) -> bool:
@@ -315,6 +352,7 @@ async def get_available_instances(
     non-sensitive config keys only.
     """
     service_providers = await get_provider_catalog_instances()
+    _include_registered_extension_runtime_defaults(service_providers)
     authz = await get_optional_authorization_context(request)
     # Role Management needs the full catalog to edit rules for denied
     # instances; ordinary callers receive the role-filtered catalog.
@@ -382,6 +420,21 @@ async def get_available_instances(
                     "auth_type": auth_type,
                     "usage_hint": _get_usage_hint(instance_config),
                     "config_keys": _visible_config_keys(instance_config),
+                    **(
+                        {
+                            "operation_permissions": [
+                                dict(item)
+                                for item in (getattr(definition, "operation_permissions", ()) or ())
+                            ]
+                        }
+                        if getattr(definition, "operation_permissions", ())
+                        else {}
+                    ),
+                    **(
+                        {"role_resource_scope": dict(definition.role_resource_scope)}
+                        if getattr(definition, "role_resource_scope", {})
+                        else {}
+                    ),
                 }
             )
 

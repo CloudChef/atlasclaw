@@ -127,12 +127,24 @@ from app.atlasclaw.bootstrap.startup_helpers import (
     derive_provider_namespace,
     ensure_default_local_admin,
     load_agent_config_from_db,
+    load_runtime_token_entries,
     merge_provider_instances,
     merge_token_entries,
     print_root_plugins,
     run_alembic_upgrade,
     scan_plugin_names,
 )
+
+
+def _agent_model_settings(model_config: Any) -> dict[str, Any] | None:
+    """Build model settings from explicit global config while preserving defaults."""
+    settings: dict[str, Any] = {}
+    if "temperature" in getattr(model_config, "model_fields_set", set()):
+        settings["temperature"] = model_config.temperature
+    max_tokens = getattr(model_config, "max_tokens", None)
+    if max_tokens is not None:
+        settings["max_tokens"] = max_tokens
+    return settings or None
 
 
 
@@ -538,6 +550,15 @@ async def lifespan(app: FastAPI):
         token_pool,
         strategy=config.model.selection_strategy,
         primary_token_id=primary_token_id,
+        token_loader=(lambda: load_runtime_token_entries(config_token_entries)) if db_initialized else None,
+    )
+    from app.atlasclaw.core.model_bindings import ModelBindingResolver
+
+    model_binding_resolver = ModelBindingResolver(
+        config=config,
+        skill_registry=_skill_registry,
+        provider_registry=_global_provider_registry,
+        token_policy=token_policy,
     )
     agent_pool = AgentInstancePool(max_concurrent_per_instance=4)
     token_interceptor = TokenHealthInterceptor(token_pool, health_store)
@@ -555,15 +576,22 @@ async def lifespan(app: FastAPI):
         return ""
 
     def _build_agent_for(agent_id: str, token: TokenEntry) -> Any:
+        from app.atlasclaw.agent.model_usage import build_usage_hooks
         agent_cfg = agent_configs.get(agent_id)
         if agent_cfg is None:
             agent_cfg = agent_loader.load_agent(agent_id)
             agent_configs[agent_id] = agent_cfg
         model_instance = create_pydantic_model(token)
+        agent_options: dict[str, Any] = {}
+        model_settings = _agent_model_settings(config.model)
+        if model_settings is not None:
+            agent_options["model_settings"] = model_settings
         built_agent = Agent(
             model_instance,
             deps_type=SkillDeps,
+            capabilities=[build_usage_hooks(token)],
             system_prompt=agent_cfg.system_prompt or "You are an assistant.",
+            **agent_options,
         )
         _skill_registry.register_to_agent(built_agent)
         return built_agent
@@ -611,6 +639,7 @@ async def lifespan(app: FastAPI):
         agent_pool=agent_pool,
         token_interceptor=token_interceptor,
         agent_factory=_build_agent_for,
+        model_binding_resolver=model_binding_resolver,
         context_pruning_settings=runtime_context_pruning_settings,
     )
 
@@ -943,6 +972,7 @@ async def lifespan(app: FastAPI):
         agent_runner=_agent_runner,
         agent_runners={"main": _agent_runner},
         service_provider_registry=_global_provider_registry,
+        model_binding_resolver=model_binding_resolver,
         available_providers=available_providers,
         provider_instances=provider_instances,
         webhook_manager=webhook_manager,
