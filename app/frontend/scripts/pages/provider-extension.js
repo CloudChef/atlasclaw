@@ -13,6 +13,7 @@ import { getAuthInfo } from '../app.js'
 import { installAuthFetchInterceptor, redirectToLogin } from '../auth.js'
 import { buildAppUrl, stripBasePath } from '../config.js'
 import { getCurrentLocale, translateIfExists } from '../i18n.js'
+import { updateHeaderTitleText } from '../components/header.js'
 import { showToast } from '../components/toast.js'
 
 const READY_TIMEOUT_MS = 5000
@@ -174,7 +175,10 @@ export async function mount(container, context = {}) {
       return
     }
     if (data.type === 'atlasclaw:title' && data.title) {
-      document.title = String(data.title)
+      const title = String(data.title)
+      document.title = title
+      updateHeaderTitleText(title)
+      frame.title = title
       return
     }
     if (data.type === 'atlasclaw:toast' && data.message) {
