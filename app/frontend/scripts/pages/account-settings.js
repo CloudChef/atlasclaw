@@ -183,7 +183,7 @@ const PAGE_HTML = `
           </div>
           <div>
             <h2 data-i18n="account.accessTokensTitle">API Access Tokens</h2>
-            <p data-i18n="account.accessTokensDescription">Create long-lived tokens for this administrator to call Agent APIs.</p>
+            <p data-i18n="account.accessTokensDescription">Create long-lived access tokens for Agent API clients using this account's current permissions.</p>
           </div>
         </div>
         <div class="account-provider-token-panel" id="accountAccessTokenPanel"></div>
@@ -621,8 +621,13 @@ async function loadProfile() {
 }
 
 async function ensureAccessTokenPanel(user) {
-  const isAdmin = user?.is_admin === true || getAssignedRoleIdentifiers(user).includes('admin')
-  if (!isAdmin || accessTokenController || !containerRef) return
+  // Allow all active interactive users to manage their own access tokens; effective permissions follow current roles.
+  const canManageTokens = Boolean(
+    user &&
+    user.is_active !== false &&
+    String(currentAuthInfo?.auth_type || user.auth_type || '').trim().toLowerCase() !== 'api_token'
+  )
+  if (!canManageTokens || accessTokenController || !containerRef) return
 
   containerRef.querySelector('#accountAccessTokenCard')?.classList.remove('hidden')
   accessTokenController = createAccessTokenController({

@@ -65,7 +65,7 @@
     "accessTokensLoading": "Loading access tokens",
     "accessTokensLoadFailed": "Unable to load access tokens",
     "accessTokensEmptyTitle": "No access tokens",
-    "accessTokensEmptyDescription": "Create a token for administrative API access.",
+    "accessTokensEmptyDescription": "Create a token for API access using this account's permissions.",
     "accessTokenName": "Name",
     "accessTokenNamePlaceholder": "For example, automation client",
     "accessTokenHint": "Token hint",

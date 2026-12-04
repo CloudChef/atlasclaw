@@ -189,6 +189,8 @@ class WebhookDispatchManager:
         self,
         identity: WebhookSystemIdentity,
         skill_id: str,
+        *,
+        provider_instances: dict[str, dict[str, dict[str, Any]]] | None = None,
     ) -> Optional[WebhookSkillSelection]:
         """Resolve a provider-name.skill markdown skill that the system may invoke."""
         normalized = (skill_id or "").strip()
@@ -196,7 +198,10 @@ class WebhookDispatchManager:
         if normalized not in identity.allowed_skills:
             return None
 
-        return self._resolve_provider_skill_selection(normalized)
+        return self._resolve_provider_skill_selection(
+            normalized,
+            provider_instances=provider_instances,
+        )
 
     @staticmethod
     def _validate_provider_skill_identifier(skill_id: str) -> None:
@@ -206,12 +211,22 @@ class WebhookDispatchManager:
                 f"Invalid webhook skill identifier {skill_id!r}; expected provider name.skill"
             )
 
-    def _resolve_provider_skill_selection(self, skill_id: str) -> WebhookSkillSelection:
+    def _resolve_provider_skill_selection(
+        self,
+        skill_id: str,
+        *,
+        provider_instances: dict[str, dict[str, dict[str, Any]]] | None = None,
+    ) -> WebhookSkillSelection:
         """Resolve one provider-name.skill id into a concrete markdown skill target."""
         self._validate_provider_skill_identifier(skill_id)
         provider_name, display_skill_name = skill_id.split(".", 1)
+        effective_instances = (
+            _normalize_provider_instances(provider_instances)
+            if provider_instances is not None
+            else self._provider_instances
+        )
         provider_type, instance_config = _resolve_provider_instance_by_name(
-            provider_instances=self._provider_instances,
+            provider_instances=effective_instances,
             provider_name=provider_name,
         )
         skill_entry = _resolve_md_skill_by_provider_display_name(
