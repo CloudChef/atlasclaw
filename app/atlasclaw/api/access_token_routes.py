@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # Copyright 2026 Qianyun, Inc., www.cloudchef.io, All rights reserved.
 
-"""Administrator self-service routes for long-lived opaque API tokens."""
+"""User self-service routes for long-lived opaque API tokens."""
 
 from __future__ import annotations
 
@@ -24,14 +24,14 @@ router = APIRouter(prefix="/access-tokens", tags=["Access Token API"])
 
 
 def _token_management_owner_id(authz: AuthorizationContext) -> str:
-    """Return the administrator owner ID after rejecting API-token authentication."""
+    """Resolve the active interactive owner ID and reject nested API-token management."""
     if str(authz.user.auth_type or "").strip().lower() == "api_token":
         raise HTTPException(
             status_code=403,
             detail="API tokens cannot access token management",
         )
-    if not authz.is_admin or authz.db_user is None:
-        raise HTTPException(status_code=403, detail="Admin privileges required")
+    if authz.db_user is None or not authz.db_user.is_active:
+        raise HTTPException(status_code=403, detail="Active user account required")
     return authz.db_user.id
 
 
@@ -47,12 +47,12 @@ async def create_access_token(
     session: AsyncSession = Depends(get_db_session),
     authz: AuthorizationContext = Depends(get_authorization_context),
 ) -> UserAccessTokenCreatedResponse:
-    """Create an opaque token for an administrator not using API-token authentication.
+    """Create an opaque token owned by the current interactive user.
 
     Args:
         body: User-visible token name; blank names are rejected by schema validation.
         session: Transaction-scoped database session supplied by FastAPI.
-        authz: Current authorization context, which must represent an administrator
+        authz: Current authorization context, which must represent an active user
             authenticated through something other than an API token.
 
     Returns:
@@ -60,7 +60,7 @@ async def create_access_token(
         by this response and cannot be recovered later.
 
     Raises:
-        HTTPException: With 403 for API-token authentication or a non-administrator.
+        HTTPException: With 403 for API-token authentication or an inactive/unpersisted user.
     """
     owner_id = _token_management_owner_id(authz)
     model, plaintext = await UserAccessTokenService.create(
@@ -84,7 +84,7 @@ async def list_access_tokens(
     session: AsyncSession = Depends(get_db_session),
     authz: AuthorizationContext = Depends(get_authorization_context),
 ) -> UserAccessTokenListResponse:
-    """List non-secret metadata owned by an administrator not using an API token.
+    """List non-secret token metadata owned by the current interactive user.
 
     Args:
         session: Transaction-scoped database session supplied by FastAPI.
@@ -95,7 +95,7 @@ async def list_access_tokens(
         plaintext secrets or stored digests.
 
     Raises:
-        HTTPException: With 403 for API-token authentication or a non-administrator.
+        HTTPException: With 403 for API-token authentication or an inactive/unpersisted user.
     """
     owner_id = _token_management_owner_id(authz)
     models = await UserAccessTokenService.list_for_user(session, owner_id)
@@ -109,10 +109,10 @@ async def revoke_access_token(
     session: AsyncSession = Depends(get_db_session),
     authz: AuthorizationContext = Depends(get_authorization_context),
 ) -> UserAccessTokenResponse:
-    """Revoke one owned token while retaining its non-secret audit metadata.
+    """Revoke one token owned by the current interactive user while retaining audit metadata.
 
     Args:
-        token_id: Stable identifier of a token owned by the current administrator.
+        token_id: Stable identifier of a token owned by the current user.
         session: Transaction-scoped database session supplied by FastAPI.
         authz: Current authorization context; API-token authentication is rejected.
 
@@ -120,8 +120,8 @@ async def revoke_access_token(
         Updated metadata containing the immediate revocation timestamp.
 
     Raises:
-        HTTPException: With 403 for non-interactive/non-admin callers, or 404 when
-            the identifier is not owned by the current administrator.
+        HTTPException: With 403 for non-interactive/inactive callers, or 404 when
+            the identifier is not owned by the current user.
     """
     owner_id = _token_management_owner_id(authz)
     model = await UserAccessTokenService.revoke(

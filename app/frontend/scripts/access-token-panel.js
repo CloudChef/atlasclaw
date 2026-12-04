@@ -44,7 +44,7 @@ async function responseJson(response, fallback) {
 }
 
 /**
- * Manage long-lived opaque API tokens owned by the current Agent administrator.
+ * Manage long-lived opaque API tokens owned by the current interactive user.
  * Plaintext values are held only in memory after creation and are
  * never restored by the metadata list endpoint.
  *
@@ -67,7 +67,7 @@ export function createAccessTokenController({ container, panelSelector }) {
       return `
         <div class="account-provider-token-empty">
           <strong>${escapeHtml(text('accessTokensEmptyTitle', 'No access tokens'))}</strong>
-          <span>${escapeHtml(text('accessTokensEmptyDescription', 'Create a token for administrative API access.'))}</span>
+          <span>${escapeHtml(text('accessTokensEmptyDescription', "Create a token for API access using this account's permissions."))}</span>
         </div>
       `
     }

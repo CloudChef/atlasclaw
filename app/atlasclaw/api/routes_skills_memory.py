@@ -15,6 +15,7 @@ from app.atlasclaw.auth.models import UserInfo
 from app.atlasclaw.auth.guards import (
     AuthorizationContext,
     ensure_any_permission,
+    ensure_provider_instance_access,
     ensure_skill_access,
     get_current_user,
     get_optional_authorization_context,
@@ -27,7 +28,9 @@ from app.atlasclaw.memory.manager import MemoryManager, MemoryType
 from app.atlasclaw.skills.frontmatter import parse_frontmatter
 from app.atlasclaw.skills.registry import validate_skill_name
 from app.atlasclaw.skills.permission_service import skill_permission_service
-from .deps_context import APIContext, get_api_context
+from .deps_context import APIContext, build_scoped_deps, get_api_context
+from .routes_agent import _filter_enabled_provider_instances
+from .services.run_service import build_provider_config
 from .schemas import (
     MemorySearchRequest,
     MemorySearchResult,
@@ -268,17 +271,39 @@ def register_skills_memory_routes(router: APIRouter) -> None:
         authz: AuthorizationContext = Depends(get_authorization_context),
     ) -> SkillExecuteResponse:
         """Execute an authorized skill through the registry API."""
-        ensure_skill_access(
-            authz,
-            request.skill_name,
-            detail=f"Missing permission to execute skill: {request.skill_name}",
-        )
+        name = request.skill_name.strip()
+        deps = None
+        if authz.user.auth_type == "api_token":
+            instance_name, _, name = name.rpartition(".")
+            providers = await _filter_enabled_provider_instances(ctx=ctx, provider_instances=build_provider_config(ctx))
+            deps = build_scoped_deps(ctx, authz.user, f"skills:{authz.user.user_id}",
+                                     authorization_context=authz, provider_config=providers)
+            tool = next((t for t in deps.extra["tools_snapshot"] if t["name"] == name), None)
+            if not tool:
+                raise HTTPException(403, "Skill execution is not permitted")
+            provider = skill_permission_service.provider_type_from_tool_snapshot(tool)
+            if provider:
+                instances = deps.extra["provider_instances"].get(provider, {})
+                if not instance_name and len(instances) == 1:
+                    instance_name = next(iter(instances))
+                if instance_name not in instances or instance_name not in providers.get(provider, {}):
+                    raise HTTPException(400, "Select an available provider instance")
+                ensure_provider_instance_access(authz, provider, instance_name)
+                instance_config = {k: v for k, v in instances[instance_name].items() if k != "robot_auth"}
+                deps.extra.update(provider_type=provider, provider_instance_name=instance_name,
+                                  provider_instance=instance_config)
+            elif instance_name:
+                raise HTTPException(400, f"Skill '{name}' is not bound to a provider instance")
+            else:
+                ensure_skill_access(authz, name, detail=f"Missing permission to execute skill: {name}")
+        else:
+            ensure_skill_access(authz, name, detail=f"Missing permission to execute skill: {name}")
 
         import time
 
         start = time.monotonic()
         try:
-            result = await ctx.skill_registry.execute(request.skill_name, json.dumps(request.args))
+            result = await ctx.skill_registry.execute(name, json.dumps(request.args), deps=deps)
         except Exception as e:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

@@ -507,6 +507,7 @@ def build_scoped_deps(
     provider_config: Optional[dict[str, Any]] = None,
     extra: Optional[dict[str, Any]] = None,
     authorization_context: Any = None,
+    use_user_provider_bindings: bool = True,
     provider_admission: Any = None,
     selected_capability: Optional[dict[str, Any]] = None,
 ) -> SkillDeps:
@@ -615,12 +616,18 @@ def build_scoped_deps(
         visible_provider_instances,
         runtime_context=runtime_context,
     )
+    # Local accounts store provider bindings under username, while API tokens carry the DB user ID.
+    # Resolve the owner username only from the server-verified token owner record.
+    binding_owner_id = user_info.user_id
+    owner = getattr(authorization_context, "db_user", None)
+    if user_info.auth_type == "api_token" and owner is not None and owner.auth_type == "local":
+        binding_owner_id = owner.username
     user_provider_instances = build_user_provider_instances(
-        user_info.user_id,
+        binding_owner_id,
         workspace_path=str(scoped_session_mgr.workspace_path),
         runtime_context=runtime_context,
         provider_templates=visible_provider_instances,
-    )
+    ) if use_user_provider_bindings else {}
     for provider_type, instances in user_provider_instances.items():
         provider_bucket = resolved_provider_instances.setdefault(provider_type, {})
         for instance_name, instance_config in instances.items():

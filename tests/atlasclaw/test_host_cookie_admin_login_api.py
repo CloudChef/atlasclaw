@@ -399,6 +399,66 @@ def test_admin_can_manage_and_authenticate_with_opaque_access_token(
             )
             assert revoke_replacement_response.status_code == 200
             assert client.get("/api/users", headers=replacement_headers).status_code == 401
+
+            # Verify a non-admin user can create, list, and revoke their own token while isolated from admin tokens.
+            admin_token_for_isolation = client.post(
+                "/api/access-tokens",
+                headers=jwt_headers,
+                json={"name": "Admin private token"},
+            ).json()
+            member_create = client.post(
+                "/api/users",
+                headers=jwt_headers,
+                json={
+                    "username": "member-user",
+                    "password": "Member@123",
+                    "display_name": "Member User",
+                    "roles": {"viewer": True},
+                    "is_active": True,
+                },
+            )
+            assert member_create.status_code == 201
+            member_login = client.post(
+                "/api/auth/local/login",
+                json={"username": "member-user", "password": "Member@123"},
+            )
+            assert member_login.status_code == 200
+            member_jwt_headers = {"AtlasClaw-Authenticate": member_login.json()["token"]}
+
+            member_token_resp = client.post(
+                "/api/access-tokens",
+                headers=member_jwt_headers,
+                json={"name": "Member webhook token"},
+            )
+            assert member_token_resp.status_code == 201
+            member_created = member_token_resp.json()
+            member_bearer = {"Authorization": f"Bearer {member_created['token']}"}
+
+            member_me = client.get("/api/auth/me", headers=member_bearer)
+            assert member_me.status_code == 200
+            assert member_me.json()["is_admin"] is False
+            assert client.post(
+                "/api/users",
+                headers=member_bearer,
+                json={"username": "blocked", "password": "x"},
+            ).status_code == 403
+
+            member_list = client.get("/api/access-tokens", headers=member_jwt_headers)
+            assert member_list.status_code == 200
+            assert [item["id"] for item in member_list.json()["tokens"]] == [member_created["id"]]
+
+            cross_revoke = client.delete(
+                f"/api/access-tokens/{admin_token_for_isolation['id']}",
+                headers=member_jwt_headers,
+            )
+            assert cross_revoke.status_code == 404
+
+            member_revoke = client.delete(
+                f"/api/access-tokens/{member_created['id']}",
+                headers=member_jwt_headers,
+            )
+            assert member_revoke.status_code == 200
+            assert client.get("/api/auth/me", headers=member_bearer).status_code == 401
     finally:
         config_module._config_manager = old_manager
 

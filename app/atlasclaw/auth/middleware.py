@@ -31,7 +31,7 @@ from app.atlasclaw.db.orm.user_access_token import (
 
 logger = logging.getLogger(__name__)
 
-_SKIP_PATHS = frozenset({"/api/health", "/ping", "/favicon.ico", "/docs", "/openapi.json", "/api/webhook/dispatch"})
+_SKIP_PATHS = frozenset({"/api/health", "/ping", "/favicon.ico", "/docs", "/openapi.json"})
 
 _SSO_PATHS = frozenset({
     "/api/auth/login",
@@ -93,6 +93,22 @@ class AuthMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         if request.method == "OPTIONS":
             request.state.user_info = ANONYMOUS_USER
+            return await call_next(request)
+
+        if request.url.path == "/api/webhook/dispatch":
+            # Machine-to-machine dispatch accepts only an explicit Bearer access token
+            # or a route-validated webhook secret, never ambient browser cookies.
+            user = ANONYMOUS_USER
+            authorization = request.headers.get("Authorization")
+            if authorization is not None:
+                scheme, _, raw_token = authorization.partition(" ")
+                token = raw_token.strip()
+                if scheme.lower() != "bearer" or not is_user_access_token(token):
+                    return JSONResponse({"detail": "Invalid access token"}, status_code=401)
+                user = await self._authenticate_user_access_token(token)
+                if user is None:
+                    return JSONResponse({"detail": "Invalid access token"}, status_code=401)
+            request.state.user_info = user
             return await call_next(request)
 
         if request.url.path in _SKIP_PATHS:

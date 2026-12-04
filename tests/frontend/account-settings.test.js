@@ -435,6 +435,7 @@ describe('account settings page', () => {
     expect(document.getElementById('accountOpenAuthConfigBtn')).toBeNull()
     expect(container.textContent).not.toContain('Authentication Configuration')
     expect(document.getElementById('accountProviderTokenCard')).not.toBeNull()
+    expect(document.getElementById('accountAccessTokenCard').classList.contains('hidden')).toBe(false)
     expect(container.textContent).toContain('Provider Tokens')
     expect(container.textContent).toContain('SmartCMP')
     expect(container.textContent).toContain('default')

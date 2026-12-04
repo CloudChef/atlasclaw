@@ -65,7 +65,7 @@
     "accessTokensLoading": "正在加载 Access Token",
     "accessTokensLoadFailed": "无法加载 Access Token",
     "accessTokensEmptyTitle": "尚无 Access Token",
-    "accessTokensEmptyDescription": "创建一个用于管理员 API 访问的 Token。",
+    "accessTokensEmptyDescription": "创建一个以当前账户权限调用 API 的 Token。",
     "accessTokenName": "名称",
     "accessTokenNamePlaceholder": "例如：自动化脚本",
     "accessTokenHint": "Token 提示",
