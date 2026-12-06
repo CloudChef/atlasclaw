@@ -283,7 +283,13 @@ never from provider instance configuration.
 REST registration is independent from Skills and Tools. Agent-backed workflows
 use `context.host.agent` and inherit the authenticated user's permissions. Core
 supplies `context.host.data_dir` for per-user storage and `context.host.shared_data_dir`
-for data shared across users and tenants of the same provider. See the
+for data shared across users and tenants of the same provider. Under Host API 1.1,
+providers that declare `extensions.cache.namespaces` also receive a cluster-shared
+database cache via `context.host.cache` (backed by `extension_cache_entries` from
+migration `016`), may call `context.run_grounded_text(...)` for live web-grounded
+model stages, and may declare a `provider_context` parameter on in-process
+provider-owned Skill callables so HTTP routes and chat Skills share one service
+implementation. See the
 [Provider Extension Standard](./PROVIDER-EXTENSION-STANDARD.md) for the full contract.
 
 ### Environment Variables

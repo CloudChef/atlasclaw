@@ -248,6 +248,7 @@ def test_provider_http_request_uses_fresh_reenabled_instance_config(
         timeout_seconds=5,
         success_status=200,
         response="json",
+        required_operation="",
     )
     monkeypatch.setattr(
         api_context.service_provider_registry,
@@ -276,7 +277,9 @@ def test_provider_http_request_uses_fresh_reenabled_instance_config(
         captured_configs.append(dict(context.provider_config))
         return {"endpoint": context.provider_config["endpoint"]}
 
-    monkeypatch.setattr(provider_http_module, "get_provider_catalog_instances", stale_catalog)
+    import app.atlasclaw.api.provider_runtime_context as provider_runtime_context
+
+    monkeypatch.setattr(provider_runtime_context, "get_provider_catalog_instances", stale_catalog)
     monkeypatch.setattr(provider_http_module, "invoke_provider_http_handler", invoke)
 
     response = TestClient(client.app, raise_server_exceptions=False).get(
@@ -312,6 +315,7 @@ def test_extension_only_default_keeps_empty_instance_fallback(
         timeout_seconds=5,
         success_status=200,
         response="json",
+        required_operation="",
     )
     registry = api_context.service_provider_registry
     monkeypatch.setattr(
@@ -328,7 +332,9 @@ def test_extension_only_default_keeps_empty_instance_fallback(
     async def invoke(_route, _request, context):
         return {"instance_name": context.provider_instance, "config": context.provider_config}
 
-    monkeypatch.setattr(provider_http_module, "get_provider_catalog_instances", empty_catalog)
+    import app.atlasclaw.api.provider_runtime_context as provider_runtime_context
+
+    monkeypatch.setattr(provider_runtime_context, "get_provider_catalog_instances", empty_catalog)
     monkeypatch.setattr(provider_http_module, "invoke_provider_http_handler", invoke)
 
     response = TestClient(client.app, raise_server_exceptions=False).get(

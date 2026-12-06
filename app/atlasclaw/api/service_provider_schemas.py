@@ -24,6 +24,10 @@ _DEFAULT_UI_ASSETS_ROOT = "ui"
 _DEFAULT_API_MANIFEST = "runtime-api.json"
 _DEFAULT_API_TIMEOUT_SECONDS = 30.0
 _DEFAULT_API_MAX_BODY_BYTES = 32 * 1024 * 1024
+# Provider-local cache namespace; Core prefixes it with ``provider_type:``.
+_CACHE_NAMESPACE_RE = re.compile(r"^[a-z0-9][a-z0-9:_-]{0,119}$")
+_MAX_CACHE_TTL_SECONDS = 2**31 - 1
+_INVALID_CACHE_TTL = object()
 
 
 def _is_blank(value: Any) -> bool:
@@ -329,6 +333,7 @@ class ProviderSchemaDefinition:
     api_manifest: str = _DEFAULT_API_MANIFEST
     api_timeout_seconds: float = _DEFAULT_API_TIMEOUT_SECONDS
     api_max_body_bytes: int = _DEFAULT_API_MAX_BODY_BYTES
+    cache_namespaces: dict[str, Optional[int]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         normalized_provider_type = str(self.provider_type or "").strip().lower()
@@ -405,6 +410,7 @@ class ProviderSchemaDefinition:
         object.__setattr__(self, "api_manifest", str(self.api_manifest or _DEFAULT_API_MANIFEST).strip("/\\"))
         object.__setattr__(self, "api_timeout_seconds", float(self.api_timeout_seconds or _DEFAULT_API_TIMEOUT_SECONDS))
         object.__setattr__(self, "api_max_body_bytes", int(self.api_max_body_bytes or _DEFAULT_API_MAX_BODY_BYTES))
+        object.__setattr__(self, "cache_namespaces", dict(self.cache_namespaces or {}))
 
     def resolve_fields(
         self,
@@ -728,6 +734,7 @@ def _extensions_from_manifest(
         max_body_bytes = _DEFAULT_API_MAX_BODY_BYTES
 
     return {
+        "cache_namespaces": _cache_namespaces_from_manifest(raw.get("cache"), manifest_path=manifest_path),
         "extensions_version": version,
         "requires_host": str(requires.get("host") or "").strip(),
         "ui_assets_root": assets_root,
@@ -736,6 +743,31 @@ def _extensions_from_manifest(
         "api_timeout_seconds": timeout_seconds,
         "api_max_body_bytes": max_body_bytes,
     }
+
+
+def _cache_namespaces_from_manifest(raw: Any, *, manifest_path: Path) -> dict[str, Optional[int]]:
+    """Parse declared shared-cache namespaces and their default retention.
+
+    Each entry maps a provider-local namespace to ``default_ttl`` seconds, or
+    ``null`` for entries without time-based expiry. Invalid entries are skipped
+    so a malformed cache declaration cannot disable the rest of the provider.
+    """
+    if raw is None:
+        return {}
+    namespaces = raw.get("namespaces") if isinstance(raw, Mapping) else None
+    if not isinstance(namespaces, Mapping):
+        logger.warning("%s: extensions.cache.namespaces must be an object; ignored", manifest_path)
+        return {}
+    declared: dict[str, Optional[int]] = {}
+    for name, spec in namespaces.items():
+        local = str(name or "").strip().lower()
+        ttl = spec.get("default_ttl") if isinstance(spec, Mapping) else _INVALID_CACHE_TTL
+        valid_ttl = ttl is None or (type(ttl) is int and 0 <= ttl <= _MAX_CACHE_TTL_SECONDS)
+        if not _CACHE_NAMESPACE_RE.fullmatch(local) or not valid_ttl:
+            logger.warning("%s: invalid extensions.cache namespace %r; ignored", manifest_path, name)
+            continue
+        declared[local] = ttl
+    return declared
 
 
 def _safe_relative_path(value: Any, *, manifest_path: Path) -> str:
@@ -877,6 +909,7 @@ def load_provider_schema_definition(
         api_manifest=str(extensions.get("api_manifest", _DEFAULT_API_MANIFEST)),
         api_timeout_seconds=float(extensions.get("api_timeout_seconds", _DEFAULT_API_TIMEOUT_SECONDS)),
         api_max_body_bytes=int(extensions.get("api_max_body_bytes", _DEFAULT_API_MAX_BODY_BYTES)),
+        cache_namespaces=dict(extensions.get("cache_namespaces", {})),
     )
 
     if fallback_provider_type:

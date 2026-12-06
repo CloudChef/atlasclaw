@@ -10,7 +10,7 @@ from typing import Any, Awaitable, Callable, Optional
 
 logger = logging.getLogger(__name__)
 
-HOST_API_VERSION = "1.0"
+HOST_API_VERSION = "1.1"
 
 
 @dataclass(frozen=True)
@@ -69,6 +69,9 @@ class ProviderHostServices:
     work_dir: Path = Path(".")
     allowed_operations: tuple[str, ...] = ()
     role_directory_loader: Optional[Callable[[], Awaitable[list[dict[str, str]]]]] = None
+    # Database-backed cache shared across nodes; None when the manifest declares
+    # no ``extensions.cache.namespaces`` (Host API 1.1).
+    cache: Any = None
 
     @property
     def api_version(self) -> str:

@@ -136,6 +136,12 @@ Rules:
     "manifest": "runtime-api.json",
     "timeout_seconds": 30,
     "max_body_bytes": 33554432
+  },
+  "cache": {
+    "namespaces": {
+      "reports:daily": { "default_ttl": 86400 },
+      "reports:static": { "default_ttl": null }
+    }
   }
 }
 ```
@@ -157,6 +163,7 @@ Field rules:
 | `api.manifest` | string | Discovery currently uses the fixed name `runtime-api.json` |
 | `api.timeout_seconds` | int | Descriptive. Set the HTTP default in `runtime-api.json` |
 | `api.max_body_bytes` | int | Descriptive. Set the HTTP default in `runtime-api.json` |
+| `cache.namespaces` | object | Host API 1.1. Provider-local namespace (`^[a-z0-9][a-z0-9:_-]{0,119}$`) → `{ "default_ttl": seconds \| null }`. `null` means no time-based expiry. Only declared namespaces are usable through `host.cache`; invalid entries are skipped with a warning |
 
 Reserved (accepted, ignored in v1, reserved for future versions):
 
@@ -183,7 +190,26 @@ Unknown fields anywhere in the manifest are ignored. Unknown `ui.nav[].layout` v
 
 Skills under `skills/` retain the provider namespace and are addressed as
 `provider:skill`. This canonical identity controls Provider ownership,
-permissions, and inherited model policy. A Provider-owned Skill that uses the
+permissions, and inherited model policy.
+
+A Provider Skill tool implemented as an in-process callable (colon-qualified
+`entrypoint`) may declare a keyword parameter named `provider_context`
+(Host API 1.1). Core then injects the same `ProviderHttpContext` an HTTP route
+receives — `host` (including `host.cache`), `run_text`, `run_grounded_text`,
+`allowed_operations` — built from the conversation's authorization context. The
+parameter is removed from the model-facing tool schema and cannot be supplied by
+the model. Extension-only providers use the implicit `default` instance; other
+providers use the selected provider instance. HTTP routes and chat tools can
+therefore share one provider service function.
+
+Core checks provider enablement and instance access before injecting the
+context and only injects it into Skills installed by that provider package.
+Route-level rules (`required_operation`, `access: admin`) apply only to HTTP
+routes, so a chat tool must call `context.host.require_operation(...)` for the
+operations it needs. Browser cookies are not forwarded to agent runs started
+from a chat tool context.
+
+A Provider-owned Skill that uses the
 **standard skill runtime** for local scripts declares:
 
 ```yaml
@@ -377,7 +403,8 @@ async def handler(request, context) -> dict | Response:
   - `user_id`, `tenant_id`, `is_admin`, `token_id`
   - `effective_role_ids`: stable IDs for currently active workspace roles
   - `allowed_operations`: declared operations granted for this provider instance
-  - `host`: Host Services v1 (see 6.4)
+  - `host`: Host Services (see 6.4)
+  - `run_text`, `run_grounded_text`, `run_visual`: Core-managed model bridges (below)
 - Return:
   - `dict` / list → JSON (default)
   - A materialized `Response` on a route with `response: "binary"` serves files and HTML. The provider sets `Content-Type` and `Content-Disposition`. Core supplies `nosniff` and a sandbox CSP for HTML if those headers are absent. Streaming responses are unsupported.
@@ -463,6 +490,30 @@ technical errors; partial output is never returned as success. Ordinary
 retaining its existing skill/tool execution scopes. Provider code cannot use
 caller-supplied model IDs or Tokens to escape that policy.
 
+#### Optional grounded text bridge (Host API 1.1)
+
+A provider stage whose answer must come from live web sources calls:
+
+```python
+result = await context.run_grounded_text(
+    prompt="...",
+    system_prompt="...",
+    timeout_seconds=540,
+    request_limit=1,          # maximum model requests for this call
+    skill_id="",              # optional, same rules as run_text
+)
+result.output                 # text
+result.model                  # model name
+```
+
+Core uses the same binding resolution as `run_text`, enables the native web
+search of the bound model vendor, and verifies from the model response that a
+search completed. It raises `ProviderHttpRuntimeError` with code
+`web_search_unsupported` when the bound model has no native web search and
+`web_search_not_completed` when the response carries no completed search, so a
+provider never receives an answer produced only from model memory. Vendor
+specific search settings stay in Core.
+
 ### 6.3 Limits and lifecycle
 
 | Item | Default | Notes |
@@ -472,13 +523,13 @@ caller-supplied model IDs or Tokens to escape that policy.
 | Response size | Materialized in memory | Apply a provider-specific file size limit |
 | Route discovery | startup only | Restart to reload; invalid package fails closed |
 
-### 6.4 Host Services (v1)
+### 6.4 Host Services (v1.1)
 
 Providers receive a narrow host object; they do **not** import core internals.
 
 ```python
 class ProviderHost(Protocol):
-    api_version: str                      # "1.0"
+    api_version: str                      # "1.1"
     base_path: str
     workspace_path: Path                  # user workspace root
     data_dir: Path                        # provider-private data dir (per user)
@@ -486,12 +537,41 @@ class ProviderHost(Protocol):
     user: ProviderUser                    # id, tenant_id, is_admin, locale, roles, effective_role_ids
     allowed_operations: tuple[str, ...]   # trusted operation grants for this request
     agent: ProviderAgentHost              # first-class agent invocation, see 6.5
+    cache: ProviderCache | None           # 1.1: database-backed cache shared across nodes
 
     def get_config(self, key: str, default: Any = None) -> Any: ...
     def require_operation(self, operation_id: str) -> None: ...
     async def list_roles(self) -> list[dict[str, str]]: ...
     async def emit_event(self, topic: str, payload: dict) -> None: ...
 ```
+
+#### `host.cache` (Host API 1.1)
+
+`host.cache` is present when the manifest declares `extensions.cache.namespaces`.
+All state lives in the AtlasClaw application database (SQLite on a single node,
+the shared MySQL in HA), so results, refresh leases and retention changes are
+visible to every node once committed. Nodes keep no local cache layer. Expiry and
+lease decisions use the database clock.
+
+```python
+class ProviderCache(Protocol):
+    async def get_ttl(self, namespace) -> int | None: ...
+    async def lookup(self, namespace, keys, *, valid=None) -> dict[str, CacheEntry]: ...
+    async def claim(self, namespace, key, owner, *, lease_seconds=60, valid=None) -> CacheClaim: ...
+    async def renew(self, namespace, key, owner, *, lease_seconds=60) -> bool: ...
+    async def release(self, namespace, key, owner) -> None: ...
+    async def store(self, namespace, key, owner, payload) -> CacheEntry | None: ...
+    async def put(self, namespace, key, payload) -> CacheEntry | None: ...
+    async def invalidate(self, namespace, keys) -> int: ...
+```
+
+- Namespaces and retention (`default_ttl`) come from `extensions.cache.namespaces` in `provider.schema.json`. Core stores them as `<provider_type>:<namespace>`, so providers cannot read or write each other's entries. Undeclared namespaces raise `CacheNamespaceError`.
+- The cache is cluster-global per provider and shared by all users and tenants. Cache only actor-independent data; never cache user- or tenant-scoped results.
+- Keys are canonical strings chosen by the provider; Core stores their SHA-256 in `extension_cache_entries` (created by migration `016`).
+- Core decides time-based expiry only. `valid(entry) -> bool` lets the provider reject an entry for domain reasons.
+- `claim` takes a per-key row lock and returns `hit` (with `entry`), `claimed` (caller owns the refresh lease) or `busy` (another node is refreshing). `store` publishes only while the caller still owns the lease, so a late writer cannot overwrite a newer result. With `default_ttl: 0`, `claim` returns `claimed` with `cacheable=False` and nothing is stored.
+- `put` writes a derived result outside a lease unless another node is refreshing that key.
+- Lease owners are 1-32 characters of `[A-Za-z0-9_-]`; `lease_seconds` is 1-3600. Short write transactions retry once after a MySQL lock timeout or deadlock.
 
 `list_roles()` is available only to an authorized role manager and returns active
 Core role summaries as `{id, name, scope}`. Provider operation grants come only from
@@ -809,7 +889,8 @@ See `<providers-repo>/docs/plans/2026-11-24-audit-report-provider-design.md` for
 | Version | Additions |
 |---|---|
 | v1 | nav/page, static assets, iframe bridge, provider API, host services, **agent invocation (run_skill/start_run, events, artifacts)**, binary responses |
-| v1.1 | settings panels, provider config UI reuse, SSE progress passthrough |
+| v1.1 | **Host API 1.1**: cluster-shared DB cache (`extensions.cache.namespaces` + `host.cache`, migration `016`), native web-search bridge (`run_grounded_text`), and `provider_context` injection for in-process provider-owned Skills |
+| v1.x (planned) | settings panels, provider config UI reuse, SSE progress passthrough |
 | v2 | jobs API, event bus, widgets, slash commands, batch operations |
 | v2.x | multi-tenant admin views, retention policies, provider-to-provider calls |
 

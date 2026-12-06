@@ -9,42 +9,30 @@ from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 import logging
 import tempfile
-from pathlib import Path
 from typing import Any
-import uuid
 
 import anyio
 import asyncio
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
 from starlette.responses import JSONResponse, Response, StreamingResponse
-from sqlalchemy import select
 
 from app.atlasclaw.api.deps_context import get_api_context
+from app.atlasclaw.api.provider_runtime_context import (
+    build_provider_runtime_context,
+    ensure_provider_enabled,
+    is_extension_default,
+    provider_allowed_operations,
+)
 from app.atlasclaw.auth.guards import (
     AuthorizationContext,
-    effective_provider_operations,
     ensure_provider_instance_access,
     get_authorization_context,
-    has_permission,
 )
-from app.atlasclaw.core.provider_catalog import get_provider_catalog_instances
-from app.atlasclaw.core.model_bindings import ModelBindingError, ProviderAdmission
 from app.atlasclaw.core.provider_http_runtime import (
-    ProviderHttpContext,
     ProviderHttpRuntimeError,
-    ProviderVisualRuntime,
     invoke_provider_http_handler,
 )
-from app.atlasclaw.core.provider_agent_host import ProviderAgentHost
-from app.atlasclaw.core.provider_host_services import (
-    ProviderHostServices,
-    ProviderUser,
-    provider_data_dir,
-)
-from app.atlasclaw.core.security_guard import ensure_user_work_dir
-from app.atlasclaw.db import get_db_manager
-from app.atlasclaw.db.models import RoleModel
 
 
 router = APIRouter(tags=["Provider Runtime API"])
@@ -206,16 +194,10 @@ async def dispatch_provider_http_request(
         raise HTTPException(status_code=404, detail="Provider API route not found")
 
     api_context = get_api_context()
-    binding_resolver = getattr(api_context, "model_binding_resolver", None)
-    ensure_provider_enabled = getattr(binding_resolver, "ensure_provider_enabled", None)
-    if callable(ensure_provider_enabled):
-        try:
-            await ensure_provider_enabled(normalized_type, normalized_instance)
-        except ModelBindingError as exc:
-            raise HTTPException(
-                status_code=403,
-                detail={"code": "provider_disabled", "message": "Provider is disabled"},
-            ) from exc
+    try:
+        await ensure_provider_enabled(api_context, normalized_type, normalized_instance)
+    except ProviderHttpRuntimeError as exc:
+        raise HTTPException(status_code=exc.status_code, detail={"code": exc.code, "message": exc.detail}) from exc
     registry = getattr(api_context, "service_provider_registry", None)
     matcher = getattr(registry, "match_provider_http_route", None)
     if not callable(matcher):
@@ -225,121 +207,27 @@ async def dispatch_provider_http_request(
         raise HTTPException(status_code=404, detail="Provider API route not found")
 
     schema = registry.get_provider_schema_definition(normalized_type)
-    extension_only_default = (
-        bool(getattr(schema, "extension_only", False))
-        and normalized_instance == "default"
-    )
-    if not extension_only_default:
+    if not is_extension_default(schema, normalized_instance):
         ensure_provider_instance_access(authz, normalized_type, normalized_instance)
-    declared_operations = tuple(
-        str(item.get("id") or "")
-        for item in (getattr(schema, "operation_permissions", ()) or ())
-        if isinstance(item, dict) and str(item.get("id") or "").strip()
-    )
-    allowed_operations = effective_provider_operations(
-        authz, normalized_type, normalized_instance, declared_operations
-    )
+    allowed_operations = provider_allowed_operations(authz, schema, normalized_type, normalized_instance)
     _ensure_provider_operation_access(route.required_operation, allowed_operations)
-    provider_admission = ProviderAdmission(
-        provider_type=normalized_type,
-        instance_name=normalized_instance,
-        user_id=str(authz.user.user_id or ""),
-        run_id=uuid.uuid4().hex,
-    )
     if route.access == "admin" and not authz.is_admin:
         raise HTTPException(status_code=403, detail="Admin privileges required")
 
-    catalog = await get_provider_catalog_instances()
-    effective_provider_instances = getattr(binding_resolver, "effective_provider_instances", None)
-    if callable(effective_provider_instances):
-        catalog = await effective_provider_instances(catalog)
-    provider_config = catalog.get(normalized_type, {}).get(normalized_instance)
-    if provider_config is None and extension_only_default:
-        provider_config = {}
-    if not isinstance(provider_config, dict):
-        raise HTTPException(status_code=404, detail="Provider instance not found")
-    runtime_config = dict(provider_config)
-    runtime_config["instance_name"] = normalized_instance
-    user_extra = authz.user.extra if isinstance(authz.user.extra, dict) else {}
-    workspace_path = api_context.session_manager_router.for_user(
-        str(authz.user.user_id or ""),
-    ).workspace_path
-    provider_user = ProviderUser(
-        user_id=str(authz.user.user_id or "anonymous"),
-        display_name=str(getattr(authz.user, "display_name", "") or ""),
-        tenant_id=str(getattr(authz.user, "tenant_id", "") or "default"),
-        is_admin=bool(authz.is_admin),
-        roles=tuple(str(role) for role in (getattr(authz.user, "roles", None) or [])),
-        effective_role_ids=tuple(authz.effective_role_ids),
-        allowed_operations=allowed_operations,
-        locale=str(user_extra.get("ui_locale") or user_extra.get("locale") or ""),
-    )
-    data_dir = provider_data_dir(workspace_path, normalized_type, provider_user)
-    agent_host = ProviderAgentHost(
-        api_context,
-        authz=authz,
-        provider_type=normalized_type,
-        user=provider_user,
-        data_dir=data_dir,
-        provider_config=runtime_config,
-        request_cookies=dict(request.cookies),
-    )
-    scope_descriptor = getattr(schema, "role_resource_scope", {}) or {}
-    role_directory_operation = str(scope_descriptor.get("manager_operation") or "").strip()
-    role_directory_allowed = bool(
-        authz.is_admin
-        or has_permission(authz, "roles.view")
-        or (role_directory_operation and role_directory_operation in allowed_operations)
-        or (route.required_operation and "/roles" in route.path and route.required_operation in allowed_operations)
-    )
-
-    async def list_active_roles() -> list[dict[str, str]]:
-        db_mgr = get_db_manager()
-        if db_mgr is None or not db_mgr.is_initialized:
-            return []
-        async with db_mgr.get_session() as session:
-            result = await session.execute(
-                select(RoleModel).where(RoleModel.is_active.is_(True)).order_by(RoleModel.name)
-            )
-            return [
-                {"id": str(role.id), "name": str(role.name), "scope": "workspace"}
-                for role in result.scalars().all()
-            ]
-
-    host_services = ProviderHostServices(
-        workspace_path=Path(workspace_path).resolve(),
-        data_dir=data_dir,
-        user=provider_user,
-        agent=agent_host,
-        config=runtime_config,
-        provider_type=normalized_type,
-        work_dir=Path(ensure_user_work_dir(workspace_path, provider_user.user_id)).resolve(),
-        allowed_operations=allowed_operations,
-        role_directory_loader=list_active_roles if role_directory_allowed else None,
-    )
-    provider_context = ProviderHttpContext(
-        provider_type=normalized_type,
-        provider_instance=normalized_instance,
-        provider_config=runtime_config,
-        path_params=path_params,
-        user_id=str(authz.user.user_id or ""),
-        tenant_id=str(authz.user.tenant_id or ""),
-        is_admin=authz.is_admin,
-        effective_role_ids=tuple(authz.effective_role_ids),
-        allowed_operations=allowed_operations,
-        token_id=str(user_extra.get("api_token_id") or ""),
-        visual_runtime=ProviderVisualRuntime(
-            api_context.agent_runner,
-            binding_resolver=binding_resolver,
-            authz=authz,
+    try:
+        provider_context = await build_provider_runtime_context(
+            api_context,
+            authz,
             provider_type=normalized_type,
             provider_instance=normalized_instance,
-            user_id=str(authz.user.user_id or ""),
-            skill_registry=api_context.skill_registry,
-            admission=provider_admission,
-        ),
-        host=host_services,
-    )
+            schema=schema,
+            allowed_operations=allowed_operations,
+            request_cookies=dict(request.cookies),
+            path_params=path_params,
+            role_directory_route=(route.required_operation, route.path),
+        )
+    except ProviderHttpRuntimeError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     provider_ref = f"{normalized_type}.{normalized_instance}"
     try:
         async with _body_limited_request(request, max_body_bytes=route.max_body_bytes) as provider_request:

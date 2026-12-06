@@ -727,6 +727,20 @@ def _register_md_tool_entry(
         return
 
     description = tool_description if tool_description else entry.description
+    owner_provider = str(entry.provider or "").strip().lower()
+    declared_provider = str(metadata.get("provider_type", "") or "").strip().lower()
+    if owner_provider and explicit_callable and declared_provider in ("", owner_provider):
+        # Provider Skills that declare ``provider_context`` receive the same
+        # host services, shared cache and model bridge as provider HTTP routes.
+        # The context always belongs to the provider package that installed the
+        # Skill, never to a provider named in Skill metadata.
+        from app.atlasclaw.api.provider_runtime_context import (
+            accepts_provider_context,
+            wrap_provider_context_handler,
+        )
+
+        if accepts_provider_context(handler):
+            handler = wrap_provider_context_handler(handler, owner_provider)
     group_ids = _extract_group_ids(metadata, entry.provider, tool_id=tool_id)
     priority = _extract_priority(metadata, tool_id=tool_id)
     parameters_schema = _extract_parameters_schema(metadata, tool_id=tool_id)
