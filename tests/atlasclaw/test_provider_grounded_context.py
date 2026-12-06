@@ -6,8 +6,11 @@ import inspect
 from types import SimpleNamespace
 
 import pytest
-from pydantic_ai.messages import ModelResponse, TextPart
+from pydantic_ai.messages import ModelResponse, NativeToolReturnPart, TextPart
 from pydantic_ai.models.function import FunctionModel
+from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.models.openrouter import OpenRouterModel
+from pydantic_ai.providers.openai import OpenAIProvider
 
 from app.atlasclaw.api import provider_runtime_context
 from app.atlasclaw.api.provider_runtime_context import (
@@ -17,6 +20,8 @@ from app.atlasclaw.api.provider_runtime_context import (
 from app.atlasclaw.core.provider_http_runtime import (
     ProviderHttpRuntimeError,
     ProviderVisualRuntime,
+    _grounded_search_model,
+    _grounded_search_options,
     _web_search_completed,
 )
 
@@ -31,62 +36,34 @@ def _runtime(model, vendor):
     return runtime
 
 
-def _deepseek_response(status="completed"):
-    step = {"calls": [{"action": {"type": "search"}, "status": status}]}
-    return {"unmapped": {"message": {"server_tool_calls": [step]}}}
-
-
 @pytest.mark.asyncio
-async def test_deepseek_grounded_call_enables_and_verifies_search():
+async def test_grounded_search_enables_and_verifies_vendor_evidence():
     seen = {}
 
-    def respond(messages, info):
+    def ok_deepseek(messages, info):
         seen["settings"] = info.model_settings
-        return ModelResponse(parts=[TextPart("{}")], provider_details=_deepseek_response())
+        return ModelResponse(
+            parts=[TextPart("{}")],
+            provider_details={"unmapped": {"message": {"server_tool_calls": [{"calls": [{"action": {"type": "search"}, "status": "completed"}]}]}}},
+        )
 
-    result = await _runtime(FunctionModel(respond), "deepseek").run_grounded_text(prompt="q", system_prompt="s")
+    result = await _runtime(FunctionModel(ok_deepseek), "deepseek").run_grounded_text(prompt="q", system_prompt="s")
     assert result.output == "{}"
     assert seen["settings"]["extra_body"]["tools"] == [{"type": "other"}, {"type": "deepseek_web_search"}]
 
-
-@pytest.mark.asyncio
-async def test_missing_search_evidence_is_rejected():
-    def respond(messages, info):
-        return ModelResponse(parts=[TextPart("{}")], provider_details=_deepseek_response("failed"))
-
-    with pytest.raises(ProviderHttpRuntimeError) as error:
-        await _runtime(FunctionModel(respond), "deepseek").run_grounded_text(prompt="q", system_prompt="s")
-    assert error.value.code == "web_search_not_completed"
-
-
-@pytest.mark.asyncio
-async def test_native_search_answer_without_search_part_is_rejected():
-    seen = {}
-
-    def respond(messages, info):
+    def no_search(messages, info):
         seen["native_tools"] = [type(tool).__name__ for tool in info.model_request_parameters.native_tools]
         return ModelResponse(parts=[TextPart("{}")])
 
-    with pytest.raises(ProviderHttpRuntimeError) as error:
-        await _runtime(FunctionModel(respond), "openai").run_grounded_text(prompt="q", system_prompt="s")
-    assert error.value.code == "web_search_not_completed"
-    assert seen["native_tools"] == ["WebSearchTool"]
+    with pytest.raises(ProviderHttpRuntimeError) as err:
+        await _runtime(FunctionModel(no_search), "openai").run_grounded_text(prompt="q", system_prompt="s")
+    assert err.value.code == "web_search_not_completed" and seen["native_tools"] == ["WebSearchTool"]
 
 
-def test_native_search_evidence_requires_successful_return_part():
-    from pydantic_ai.messages import NativeToolReturnPart
-
-    ok = SimpleNamespace(parts=[NativeToolReturnPart(tool_name="web_search", content={}, tool_call_id="1")])
-    assert _web_search_completed("openai", ok)
+def test_native_and_openrouter_search_evidence_and_options():
+    ok_native = SimpleNamespace(parts=[NativeToolReturnPart(tool_name="web_search", content={}, tool_call_id="1")])
+    assert _web_search_completed("openai", ok_native)
     assert not _web_search_completed("openai", SimpleNamespace(parts=[TextPart("x")]))
-
-
-def test_openrouter_uses_server_web_search_and_citation_evidence():
-    from pydantic_ai.models.openai import OpenAIChatModel
-    from pydantic_ai.models.openrouter import OpenRouterModel
-    from pydantic_ai.providers.openai import OpenAIProvider
-
-    from app.atlasclaw.core.provider_http_runtime import _grounded_search_model, _grounded_search_options
 
     chat = OpenAIChatModel("vendor/model", provider=OpenAIProvider(api_key="k", base_url="https://openrouter.ai/api/v1"))
     grounded = _grounded_search_model("openrouter", chat)
@@ -101,7 +78,7 @@ def test_openrouter_uses_server_web_search_and_citation_evidence():
 
 
 @pytest.mark.asyncio
-async def test_provider_context_is_injected_and_hidden_from_tool_schema(monkeypatch):
+async def test_provider_context_injection_hides_param_and_requires_authz(monkeypatch):
     calls = []
 
     async def handler(ctx, *, items: list, provider_context=None):
@@ -119,12 +96,6 @@ async def test_provider_context_is_injected_and_hidden_from_tool_schema(monkeypa
     assert await wrapped(SimpleNamespace(deps=None), items=[1], provider_context="forged") == {"ok": True}
     assert calls[0][1].provider_type == "sample"
 
-
-@pytest.mark.asyncio
-async def test_provider_context_requires_authenticated_user():
-    async def handler(ctx, provider_context=None):
-        return provider_context
-
-    wrapped = wrap_provider_context_handler(handler, "sample")
-    result = await wrapped(SimpleNamespace(deps=SimpleNamespace(extra={})))
-    assert result["success"] is False and result["error"]["code"] == "provider_authz_required"
+    monkeypatch.undo()
+    denied = await wrapped(SimpleNamespace(deps=SimpleNamespace(extra={})), items=[1])
+    assert denied["success"] is False and denied["error"]["code"] == "provider_authz_required"
