@@ -17,7 +17,7 @@ import sys
 from types import ModuleType
 from typing import Any, Mapping, Optional
 
-from pydantic_ai import Agent, BinaryContent
+from pydantic_ai import Agent, BinaryContent, capture_run_messages
 import pydantic_ai.exceptions as pydantic_ai_exceptions
 
 
@@ -28,6 +28,16 @@ _PATH_PARAMETER = re.compile(r"^\{([A-Za-z_][A-Za-z0-9_]*)\}$")
 _STATIC_PATH_SEGMENT = re.compile(r"^[A-Za-z0-9._~-]+$")
 _PYTHON_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _RUNTIME_CACHE: dict[Path, tuple[int, ModuleType]] = {}
+_VISUAL_IDENTITY_VERSION = "provider-visual-v1"
+
+
+class ProviderVisualResult(str):
+    """String-compatible visual output carrying the identity of its actual model call."""
+
+    def __new__(cls, value: str, cache_identity: str = "") -> ProviderVisualResult:
+        instance = super().__new__(cls, value)
+        instance.cache_identity = cache_identity
+        return instance
 
 
 class ProviderHttpRuntimeError(RuntimeError):
@@ -43,12 +53,35 @@ class ProviderHttpRuntimeError(RuntimeError):
         *,
         status_code: int = 500,
         code: str = "provider_http_runtime_failed",
+        cause_category: str = "provider_error",
+        finish_reason: str | None = None,
+        response_metadata: Optional[dict[str, Any]] = None,
+        exception_chain: Optional[list[str]] = None,
     ) -> None:
         """Create an error whose status, code, and detail can be mapped by the API layer."""
         super().__init__(detail)
         self.status_code = status_code
         self.code = code
         self.detail = detail
+        self.cause_category = cause_category
+        self.finish_reason = finish_reason
+        self.response_metadata = dict(response_metadata or {})
+        self.exception_chain = list(exception_chain or [])
+
+    @property
+    def diagnostics(self) -> dict[str, Any]:
+        """Return bounded structured diagnostics without exception or response bodies."""
+        chain = self.exception_chain or (
+            _safe_exception_chain(self.__cause__) if self.__cause__ is not None else []
+        )
+        return {
+            "code": self.code,
+            "status": self.status_code,
+            "cause_category": self.cause_category,
+            "finish_reason": self.finish_reason,
+            "exception_chain": list(chain),
+            "response_metadata": dict(self.response_metadata),
+        }
 
 
 @dataclass(frozen=True)
@@ -183,6 +216,38 @@ class ProviderVisualRuntime:
         still validated by the provider converter.
         """
         return self._binding_resolver is not None or self._model is not None
+
+    async def visual_cache_identity(self, *, skill_id: str = "") -> str:
+        """Resolve the currently authorized visual model identity without making a request.
+
+        The returned value is an opaque digest. Missing credential fingerprints or
+        incomplete actor/provider context disable reuse by returning an empty string.
+        """
+        model, settings, semaphore, token, _usage_deps = await self._acquire_model(
+            skill_id=skill_id, required_capabilities={"vision": True}
+        )
+        try:
+            if model is None or token is None:
+                return ""
+            fingerprint = str(getattr(token, "credential_fingerprint", "") or "")
+            actor_id = str(
+                getattr(getattr(_usage_deps, "user_info", None), "user_id", "") or self._user_id
+            )
+            if not fingerprint or not actor_id or not self._provider_type or not self._provider_instance:
+                return ""
+            return _visual_cache_digest(
+                actor_id=actor_id,
+                provider_type=self._provider_type,
+                provider_instance=self._provider_instance,
+                skill_id=str(skill_id or "").strip().lower(),
+                credential_fingerprint=fingerprint,
+                model_name=str(getattr(token, "model", "") or self.model_name),
+                capabilities=getattr(token, "capabilities", {}),
+                model_settings=_effective_visual_settings(settings),
+            )
+        finally:
+            if semaphore is not None:
+                semaphore.release()
 
     async def _refresh_current_authorization_context(self) -> Any:
         """Reload committed grants before each bridge call when a DB is available."""
@@ -481,17 +546,23 @@ class ProviderVisualRuntime:
                     return await request
                 return await asyncio.wait_for(request, timeout=max(float(timeout_seconds), 0.1))
 
+            captured_messages: list[Any] = []
+            finish_reason: str | None = None
             try:
                 if usage_token is not None and usage_deps is not None:
                     from app.atlasclaw.agent.model_usage import usage_action
 
                     with usage_action("provider_bridge_visual"):
-                        result = await run_with_optional_timeout(
-                            visual_agent.run(parts, deps=usage_deps)
-                        )
+                        with capture_run_messages() as captured_messages:
+                            result = await run_with_optional_timeout(
+                                visual_agent.run(parts, deps=usage_deps)
+                            )
                 else:
-                    result = await run_with_optional_timeout(visual_agent.run(parts))
-                finish_reason = _last_visual_finish_reason(result.new_messages())
+                    with capture_run_messages() as captured_messages:
+                        result = await run_with_optional_timeout(visual_agent.run(parts))
+                captured_messages = captured_messages or list(result.new_messages())
+                response_summaries = _safe_response_summaries(captured_messages)
+                finish_reason = _last_visual_finish_reason(captured_messages)
                 if finish_reason in {"length", "content_filter", "error"}:
                     raise ProviderHttpRuntimeError(
                         f"Provider visual model response is incomplete (finish_reason={finish_reason})",
@@ -499,20 +570,69 @@ class ProviderVisualRuntime:
                         code="visual_model_incomplete",
                     )
             except TimeoutError as exc:
+                finish_reason = finish_reason or _last_visual_finish_reason(captured_messages)
                 raise ProviderHttpRuntimeError(
                     f"Provider visual processing timed out for {error_identifier}",
                     status_code=504,
                     code="visual_model_timeout",
+                    cause_category="timeout",
+                    finish_reason=finish_reason,
+                    exception_chain=_safe_exception_chain(exc),
+                    response_metadata={"response_summaries": _safe_response_summaries(captured_messages)},
                 ) from exc
-            except ProviderHttpRuntimeError:
+            except ProviderHttpRuntimeError as exc:
+                if exc.code == "visual_model_incomplete":
+                    exc.cause_category = "incomplete"
+                    exc.finish_reason = finish_reason or exc.finish_reason or _last_visual_finish_reason(
+                        captured_messages
+                    )
+                    exc.response_metadata = {"response_summaries": _safe_response_summaries(captured_messages)}
                 raise
             except Exception as exc:
+                response_summaries = _safe_response_summaries(captured_messages)
+                finish_reason = finish_reason or _last_visual_finish_reason(captured_messages)
+                output_token_limit_error = getattr(
+                    pydantic_ai_exceptions, "OutputTokenLimitExceeded", None
+                )
+                if isinstance(output_token_limit_error, type) and isinstance(exc, output_token_limit_error):
+                    raise ProviderHttpRuntimeError(
+                        "Provider visual model response is incomplete (output token limit exceeded)",
+                        status_code=502,
+                        code="visual_model_incomplete",
+                        cause_category="incomplete",
+                        finish_reason="length",
+                        exception_chain=_safe_exception_chain(exc),
+                        response_metadata={"response_summaries": _safe_response_summaries(captured_messages)},
+                    ) from exc
+                upstream_status, response_metadata = _safe_response_metadata(exc)
+                response_metadata["response_summaries"] = _safe_response_summaries(captured_messages)
+                category = _visual_error_category(exc, upstream_status, response_summaries)
                 raise ProviderHttpRuntimeError(
                     f"Provider visual processing failed for {error_identifier}: {type(exc).__name__}",
                     status_code=502,
                     code="visual_model_failed",
+                    cause_category=category,
+                    finish_reason=finish_reason,
+                    response_metadata=response_metadata,
+                    exception_chain=_safe_exception_chain(exc),
                 ) from exc
-            return str(result.output or "")
+            token_fingerprint = str(getattr(usage_token, "credential_fingerprint", "") or "")
+            actor_id = str(
+                getattr(getattr(usage_deps, "user_info", None), "user_id", "") or self._user_id
+            )
+            cache_identity = ""
+            if token_fingerprint and actor_id and self._provider_type and self._provider_instance:
+                cache_identity = _visual_cache_digest(
+                    actor_id=actor_id,
+                    provider_type=self._provider_type,
+                    provider_instance=self._provider_instance,
+                    skill_id=str(skill_id or "").strip().lower(),
+                    credential_fingerprint=token_fingerprint,
+                    model_name=str(getattr(usage_token, "model", "") or getattr(model, "model_name", "")),
+                    capabilities=getattr(usage_token, "capabilities", {}),
+                    model_settings=_effective_visual_settings(model_settings),
+                )
+            return ProviderVisualResult(str(result.output or ""), cache_identity)
         finally:
             if semaphore is not None:
                 semaphore.release()
@@ -634,6 +754,169 @@ def _last_visual_finish_reason(messages: Any) -> str | None:
     return None
 
 
+def _stable_json_value(value: Any) -> Any:
+    """Convert model configuration to deterministic JSON-safe values."""
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, Mapping):
+        return {str(key): _stable_json_value(item) for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))}
+    if isinstance(value, (list, tuple)):
+        return [_stable_json_value(item) for item in value]
+    return str(value)
+
+
+def _visual_cache_digest(
+    *, actor_id: str, provider_type: str, provider_instance: str, skill_id: str,
+    credential_fingerprint: str, model_name: str, capabilities: Any, model_settings: Any,
+) -> str:
+    """Hash identity inputs so callers never receive credential or config values."""
+    payload = {
+        "version": _VISUAL_IDENTITY_VERSION,
+        "actor": actor_id,
+        "provider": provider_type,
+        "instance": provider_instance,
+        "skill": skill_id,
+        "credential_fingerprint": credential_fingerprint,
+        "model": model_name,
+        "capabilities": _stable_json_value(capabilities),
+        "settings": _stable_json_value(model_settings),
+    }
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _effective_visual_settings(settings: Any) -> dict[str, Any]:
+    """Return the settings actually passed to the visual Agent constructor."""
+    result = dict(settings or {})
+    result["timeout"] = None
+    return result
+
+
+def _safe_exception_chain(error: BaseException) -> list[str]:
+    """Return exception type names only; exception messages can contain secrets."""
+    result: list[str] = []
+    current: BaseException | None = error
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen and len(result) < 8:
+        seen.add(id(current))
+        result.append(type(current).__name__[:100])
+        current = current.__cause__ or current.__context__
+    return result
+
+
+def _safe_response_metadata(error: BaseException) -> tuple[int | None, dict[str, Any]]:
+    """Extract safe HTTP metadata from an exception and its nested cause chain."""
+    metadata: dict[str, Any] = {}
+    status: int | None = None
+    current: BaseException | None = error
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen and len(seen) < 8:
+        seen.add(id(current))
+        response = getattr(current, "response", None)
+        raw_status = (
+            getattr(response, "status_code", None)
+            or getattr(current, "status_code", None)
+            or getattr(current, "status", None)
+        )
+        if status is None:
+            try:
+                status = int(raw_status) if raw_status is not None else None
+            except (TypeError, ValueError):
+                status = None
+        headers = getattr(response, "headers", None)
+        if isinstance(headers, Mapping):
+            for name in ("x-request-id", "request-id", "retry-after"):
+                if name in metadata:
+                    continue
+                value = headers.get(name)
+                if value is None:
+                    continue
+                safe_value = (
+                    str(value).strip()
+                    if name == "retry-after" and re.fullmatch(r"\d{1,8}(?:\.\d{1,3})?", str(value).strip())
+                    else _safe_identifier(value)
+                )
+                if safe_value:
+                    metadata[name] = safe_value
+        current = current.__cause__ or current.__context__
+    if status is not None:
+        metadata["upstream_status"] = status
+    return status, metadata
+
+
+def _safe_response_summaries(messages: Any) -> list[dict[str, Any]]:
+    """Describe captured agent messages without storing any prompt or response text."""
+    if not isinstance(messages, (list, tuple)):
+        return []
+    summaries: list[dict[str, Any]] = []
+    for message in messages[-8:]:
+        kind = getattr(message, "kind", None)
+        if kind != "response" and type(message).__name__ != "ModelResponse":
+            continue
+        parts = getattr(message, "parts", ())
+        part_types: list[str] = []
+        text_lengths: list[int] = []
+        for part in list(parts or ())[:16]:
+            part_types.append(type(part).__name__[:80])
+            if "text" in type(part).__name__.lower():
+                text_value = getattr(part, "content", getattr(part, "text", ""))
+                if isinstance(text_value, str):
+                    text_lengths.append(len(text_value))
+        finish_reason = getattr(message, "finish_reason", None)
+        state = getattr(message, "state", None)
+        summary: dict[str, Any] = {
+            "state": _safe_identifier(getattr(state, "value", state)),
+            "finish_reason": _safe_identifier(getattr(finish_reason, "value", finish_reason)),
+            "part_types": part_types,
+            "text_lengths": text_lengths,
+        }
+        failed_attempts = getattr(message, "failed_attempts", None)
+        if isinstance(failed_attempts, (list, tuple)):
+            summary["failed_attempt_count"] = min(len(failed_attempts), 100)
+        for field_name in ("model_name", "provider_name", "provider_response_id"):
+            safe_value = _safe_identifier(getattr(message, field_name, None))
+            if safe_value:
+                summary[field_name] = safe_value
+        summaries.append(summary)
+    return summaries
+
+
+def _safe_identifier(value: Any) -> str:
+    """Bound protocol identifiers and reject arbitrary text or control characters."""
+    if value is None:
+        return ""
+    text = str(value)
+    if not text or len(text) > 200 or not re.fullmatch(r"[A-Za-z0-9._:/-]+", text):
+        return ""
+    return text
+
+
+def _visual_error_category(
+    error: BaseException,
+    upstream_status: int | None,
+    response_summaries: list[dict[str, Any]] | None = None,
+) -> str:
+    """Classify common transport and model validation errors without their messages."""
+    if upstream_status is not None or "http" in type(error).__name__.lower():
+        return "http"
+    name = type(error).__name__.lower()
+    summaries = response_summaries or []
+    if any(int(item.get("failed_attempt_count", 0) or 0) > 0 for item in summaries):
+        return "retry_exhausted"
+    if summaries and not any(
+        length > 0
+        for item in summaries
+        for length in item.get("text_lengths", [])
+        if isinstance(length, int) and not isinstance(length, bool)
+    ):
+        return "empty_text"
+    if any(item.get("state") == "interrupted" for item in summaries):
+        return "incomplete"
+    if any(part in name for part in ("validation", "unexpectedmodelbehavior", "outputvalidation")):
+        return "agent_validation"
+    return "model_error"
+
+
 @dataclass
 class ProviderHttpContext:
     """Supply one authorized request with immutable routing and actor context.
@@ -671,6 +954,12 @@ class ProviderHttpContext:
         Providers must still enforce their own supported media types and limits.
         """
         return bool(self.visual_runtime is not None and self.visual_runtime.available)
+
+    async def visual_cache_identity(self, *, skill_id: str = "") -> str:
+        """Return the fresh authorized identity eligible for visual result reuse."""
+        if self.visual_runtime is None:
+            return ""
+        return await self.visual_runtime.visual_cache_identity(skill_id=skill_id)
 
     async def run_visual(
         self,

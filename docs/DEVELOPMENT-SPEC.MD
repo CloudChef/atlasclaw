@@ -1011,6 +1011,18 @@ the provider handler; Core owns only generic authentication, instance RBAC, disp
 actual-body enforcement of the shared ceiling, safe error mapping, and shared
 infrastructure contracts such as visual-model access.
 
+The visual bridge may expose an async cache-identity lookup, but it must repeat
+current authorization and capability selection without sending a model request,
+release any acquired model slot, and return only an opaque digest over actor,
+provider/Skill, credential fingerprint, model capabilities, effective settings,
+and runtime identity version. Successful visual output remains string-compatible
+and carries the identity of the actual selected model call. Missing identity
+metadata disables provider-side reuse. Visual failure diagnostics may include
+stable codes/statuses, safe cause categories, exception type names, finish reason,
+allowlisted response metadata, and bounded per-response state/part-class/text-length
+summaries; they must exclude prompts, outputs, reasoning, exception messages,
+credentials, and SDK response bodies.
+
 Provider HTTP handlers must be declared with `async def` and accept Core's positional
 `(request, context)` contract without additional required arguments. Core validates
 that signature during registration, invokes the handler directly, and does not adapt

@@ -33,7 +33,7 @@ class AgentInstance:
 class AgentInstancePool:
     """Manage cached agent instances with per-instance concurrency control."""
 
-    def __init__(self, max_concurrent_per_instance: int = 4) -> None:
+    def __init__(self, max_concurrent_per_instance: int = 32) -> None:
         self._instances: dict[str, AgentInstance] = {}
         self._lock = asyncio.Lock()
         self._max_concurrent = max_concurrent_per_instance
