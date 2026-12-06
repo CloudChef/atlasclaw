@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -203,7 +204,183 @@ async def test_visual_runtime_rejects_incomplete_response_even_with_text(
         )
 
     assert exc.value.code == "visual_model_incomplete"
+    assert exc.value.diagnostics["cause_category"] == "incomplete"
+    assert exc.value.diagnostics["finish_reason"] == finish_reason
     assert "partial private text" not in str(exc.value)
+
+
+@pytest.mark.asyncio
+async def test_visual_runtime_maps_output_token_limit_without_leaking_exception_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token_limit_type = type(
+        "OutputTokenLimitExceeded", (RuntimeError,), {"__module__": "pydantic_ai.exceptions"}
+    )
+    monkeypatch.setattr(pydantic_ai_exceptions, "OutputTokenLimitExceeded", token_limit_type, raising=False)
+    runtime, visual_agent, _captured = _runtime(monkeypatch, _AgentRunResult("unused", "stop"))
+    source_error = token_limit_type("private prompt and response details")
+
+    async def raise_limit(_parts):
+        raise source_error
+
+    visual_agent.run = raise_limit
+    with pytest.raises(ProviderHttpRuntimeError) as exc:
+        await runtime.run_visual(
+            data=b"image", media_type="image/png", prompt="private prompt",
+            system_prompt="private system prompt",
+        )
+
+    assert exc.value.code == "visual_model_incomplete"
+    assert exc.value.status_code == 502
+    assert exc.value.diagnostics["cause_category"] == "incomplete"
+    assert exc.value.diagnostics["finish_reason"] == "length"
+    assert exc.value.diagnostics["exception_chain"] == ["OutputTokenLimitExceeded"]
+    assert "private" not in str(exc.value)
+    assert "private" not in repr(exc.value.diagnostics)
+
+
+@pytest.mark.asyncio
+async def test_visual_runtime_http_diagnostics_are_structured_and_exclude_bodies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime, visual_agent, _captured = _runtime(monkeypatch, _AgentRunResult("unused", "stop"))
+    source_error = RuntimeError("wrapper exception includes private content")
+    sdk_error = type("APIStatusError", (RuntimeError,), {})("SDK body includes api-key-secret")
+    sdk_error.response = SimpleNamespace(
+        status_code=429,
+        headers={"x-request-id": "req-safe-123", "retry-after": "2", "x-leak": "ignored"},
+        text="private response body",
+    )
+    source_error.__cause__ = sdk_error
+
+    async def fail(_parts):
+        raise source_error
+
+    visual_agent.run = fail
+    with pytest.raises(ProviderHttpRuntimeError) as exc:
+        await runtime.run_visual(
+            data=b"image", media_type="image/png", prompt="private prompt",
+            system_prompt="private system prompt",
+        )
+
+    diagnostics = exc.value.diagnostics
+    assert diagnostics["cause_category"] == "http"
+    assert diagnostics["response_metadata"] == {
+        "x-request-id": "req-safe-123", "retry-after": "2", "upstream_status": 429,
+        "response_summaries": [],
+    }
+    assert diagnostics["exception_chain"] == ["RuntimeError", "APIStatusError"]
+    assert "api-key-secret" not in repr(diagnostics)
+    assert "private" not in repr(diagnostics)
+    assert "api-key-secret" not in str(exc.value)
+
+
+@pytest.mark.asyncio
+async def test_visual_runtime_identifies_agent_validation_failures_without_messages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime, visual_agent, _captured = _runtime(monkeypatch, _AgentRunResult("unused", "stop"))
+    validation_type = type("UnexpectedModelBehavior", (RuntimeError,), {})
+    source_error = validation_type("private validated output")
+
+    async def fail(_parts):
+        raise source_error
+
+    visual_agent.run = fail
+    with pytest.raises(ProviderHttpRuntimeError) as exc:
+        await runtime.run_visual(
+            data=b"image", media_type="image/png", prompt="prompt", system_prompt="system",
+        )
+
+    assert exc.value.diagnostics["cause_category"] == "agent_validation"
+    assert exc.value.diagnostics["exception_chain"] == ["UnexpectedModelBehavior"]
+    assert "private validated output" not in repr(exc.value.diagnostics)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("part_type_name", "state", "expected_category"),
+    [
+        ("ThinkingPart", "interrupted", "empty_text"),
+        ("TextPart", "complete", "empty_text"),
+        ("TextPart", "interrupted", "incomplete"),
+        ("TextPart", "complete", "retry_exhausted"),
+    ],
+)
+async def test_visual_runtime_summarizes_failed_agent_responses_without_content(
+    monkeypatch: pytest.MonkeyPatch,
+    part_type_name: str,
+    state: str,
+    expected_category: str,
+) -> None:
+    runtime, visual_agent, _captured = _runtime(monkeypatch, _AgentRunResult("unused", "stop"))
+    secret_thought = "private thought or response text"
+    part_type = type(part_type_name, (), {})
+    part = part_type()
+    part.text = "" if expected_category == "empty_text" and part_type_name == "TextPart" else secret_thought
+    response = SimpleNamespace(
+        kind="response", state=state, finish_reason="length", model_name="safe-model",
+        provider_name="safe-provider", provider_response_id="response-id-1", parts=[part],
+    )
+    if expected_category == "retry_exhausted":
+        response.failed_attempts = [object()]
+    captured = [response]
+
+    @contextmanager
+    def capture_messages():
+        yield captured
+
+    monkeypatch.setattr(visual_runtime_module, "capture_run_messages", capture_messages)
+
+    async def fail(_parts):
+        raise RuntimeError("SDK exception contains unrelated private text")
+
+    visual_agent.run = fail
+    with pytest.raises(ProviderHttpRuntimeError) as exc:
+        await runtime.run_visual(
+            data=b"image", media_type="image/png", prompt="private prompt", system_prompt="system",
+        )
+
+    metadata = exc.value.diagnostics["response_metadata"]
+    assert exc.value.diagnostics["cause_category"] == expected_category
+    assert exc.value.diagnostics["finish_reason"] == "length"
+    expected_summary = {
+        "state": state,
+        "finish_reason": "length",
+        "part_types": [part_type_name],
+        "text_lengths": ([len(part.text)] if part_type_name == "TextPart" else []),
+        "model_name": "safe-model",
+        "provider_name": "safe-provider",
+        "provider_response_id": "response-id-1",
+    }
+    if expected_category == "retry_exhausted":
+        expected_summary.update(failed_attempt_count=1)
+    assert metadata["response_summaries"] == [expected_summary]
+    assert secret_thought not in repr(metadata)
+    assert "private prompt" not in repr(metadata)
+    assert "private" not in str(exc.value)
+
+
+@pytest.mark.asyncio
+async def test_visual_runtime_preserves_finish_reason_on_agent_raised_incomplete_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime, visual_agent, _captured = _runtime(monkeypatch, _AgentRunResult("unused", "stop"))
+
+    async def raise_incomplete(_parts):
+        raise ProviderHttpRuntimeError(
+            "Visual response incomplete", status_code=502,
+            code="visual_model_incomplete", finish_reason="content_filter",
+        )
+
+    visual_agent.run = raise_incomplete
+    with pytest.raises(ProviderHttpRuntimeError) as exc:
+        await runtime.run_visual(
+            data=b"image", media_type="image/png", prompt="prompt", system_prompt="system",
+        )
+
+    assert exc.value.diagnostics["cause_category"] == "incomplete"
+    assert exc.value.diagnostics["finish_reason"] == "content_filter"
 
 class _TextAgent:
     def __init__(self, output: str = "text result", finish_reason: str = "stop") -> None:
@@ -336,6 +513,8 @@ async def test_provider_visual_binding_requests_vision_capability(
     )
     selected_model = object()
     targets = []
+    selected_settings = {"temperature": 0.1}
+    slots = []
     authz = AuthorizationContext(
         user=UserInfo(user_id="alice"),
         permissions={
@@ -356,9 +535,11 @@ async def test_provider_visual_binding_requests_vision_capability(
 
     class Pool:
         async def get_or_create(self, agent_id, token, factory):
+            slot = asyncio.Semaphore(1)
+            slots.append(slot)
             return SimpleNamespace(
-                agent=SimpleNamespace(model=selected_model, model_settings={}),
-                concurrency_sem=asyncio.Semaphore(1),
+                agent=SimpleNamespace(model=selected_model, model_settings=selected_settings),
+                concurrency_sem=slot,
             )
 
     runtime = ProviderVisualRuntime(
@@ -376,13 +557,63 @@ async def test_provider_visual_binding_requests_vision_capability(
             "provider": "audit-report", "metadata": {"provider_type": "audit-report"},
         }]),
     )
-    await runtime.run_visual(
+    result = await runtime.run_visual(
         prompt="review", system_prompt="system", timeout_seconds=5,
         data=b"page", media_type="image/png", skill_id="audit-report:audit-report",
     )
 
     assert targets == [{"vision": True}]
     assert captured["model"] is selected_model
+    assert isinstance(result, str)
+    assert result.cache_identity
+    assert "fresh-secret" not in result.cache_identity
+    identity = await runtime.visual_cache_identity(skill_id="audit-report:audit-report")
+    assert identity == result.cache_identity
+    token.api_key = "rotated-secret"
+    rotated_identity = await runtime.visual_cache_identity(skill_id="audit-report:audit-report")
+    assert rotated_identity != identity
+    rotated_result = await runtime.run_visual(
+        prompt="review", system_prompt="system", timeout_seconds=5,
+        data=b"page", media_type="image/png", skill_id="audit-report:audit-report",
+    )
+    assert rotated_result.cache_identity == rotated_identity
+    selected_settings["temperature"] = 0.4
+    settings_identity = await runtime.visual_cache_identity(skill_id="audit-report:audit-report")
+    assert settings_identity != rotated_identity
+    async def fail_visual(*_args, **_kwargs):
+        raise RuntimeError("private model response")
+
+    visual_agent.run = fail_visual
+    with pytest.raises(ProviderHttpRuntimeError):
+        await runtime.run_visual(
+            prompt="review", system_prompt="system", timeout_seconds=5,
+            data=b"page", media_type="image/png", skill_id="audit-report:audit-report",
+        )
+
+    run_started = asyncio.Event()
+
+    async def wait_for_cancellation(_parts, deps=None):
+        run_started.set()
+        await asyncio.Event().wait()
+
+    visual_agent.run = wait_for_cancellation
+    cancelled_call = asyncio.create_task(runtime.run_visual(
+        prompt="review", system_prompt="system", timeout_seconds=None,
+        data=b"page", media_type="image/png", skill_id="audit-report:audit-report",
+    ))
+    await run_started.wait()
+    cancelled_call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await cancelled_call
+
+    assert len(slots) == 7
+    assert all(slot._value == 1 for slot in slots)
+    authz.permissions["providers"]["provider_permissions"][0]["allowed"] = False
+    existing_slot_count = len(slots)
+    with pytest.raises(ProviderHttpRuntimeError) as revoked:
+        await runtime.visual_cache_identity(skill_id="audit-report:audit-report")
+    assert revoked.value.status_code == 403
+    assert len(slots) == existing_slot_count
 
 
 @pytest.mark.asyncio

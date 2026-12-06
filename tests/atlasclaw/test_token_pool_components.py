@@ -189,7 +189,7 @@ async def test_updated_credentials_rebuild_agent_without_interrupting_existing_i
     assert updated is not original
     assert updated.agent == ("replacement-key", "new-model", token.base_url)
     assert original.agent[0] == "sk-test"
-    assert original.concurrency_sem._value == 3
+    assert original.concurrency_sem._value == 31
     assert await pool.get_or_create("main", rotated, factory) is updated
     original.concurrency_sem.release()
 

@@ -560,7 +560,7 @@ async def lifespan(app: FastAPI):
         provider_registry=_global_provider_registry,
         token_policy=token_policy,
     )
-    agent_pool = AgentInstancePool(max_concurrent_per_instance=4)
+    agent_pool = AgentInstancePool(max_concurrent_per_instance=32)
     token_interceptor = TokenHealthInterceptor(token_pool, health_store)
 
     agent_configs: dict[str, Any] = {"main": main_agent_config}

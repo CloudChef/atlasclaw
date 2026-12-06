@@ -1010,7 +1010,7 @@ an older credential cannot change the replacement credential's health state.
 
 **Class: `AgentInstancePool`**
 
-Constructor: `max_concurrent_per_instance: int = 4`
+Constructor: `max_concurrent_per_instance: int = 32`
 
 | Method | Signature | Description |
 |---|---|---|
@@ -1019,7 +1019,7 @@ Constructor: `max_concurrent_per_instance: int = 4`
 
 **Cache Key**: `"{agent_id}:{token_id}"` -Each token gets its own agent instance.
 
-**Concurrency**: Each instance has a semaphore limiting concurrent requests (default 4).
+**Concurrency**: Each instance has a semaphore limiting concurrent requests (default 32).
 
 ---
 
