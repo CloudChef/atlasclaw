@@ -11,6 +11,7 @@ import hashlib
 import importlib.util
 import inspect
 import json
+import logging
 from pathlib import Path, PurePosixPath
 import re
 import sys
@@ -22,6 +23,7 @@ import pydantic_ai.exceptions as pydantic_ai_exceptions
 
 
 RUNTIME_API_FILENAME = "runtime-api.json"
+logger = logging.getLogger(__name__)
 _ALLOWED_METHODS = frozenset({"DELETE", "GET", "PATCH", "POST", "PUT"})
 _ALLOWED_ACCESS_POLICIES = frozenset({"admin", "provider_user", "user"})
 _PATH_PARAMETER = re.compile(r"^\{([A-Za-z_][A-Za-z0-9_]*)\}$")
@@ -637,23 +639,27 @@ class ProviderVisualRuntime:
             if semaphore is not None:
                 semaphore.release()
 
-    async def run_text(
+    async def _run_text_stage(
         self,
         *,
         prompt: str,
         system_prompt: str,
-        timeout_seconds: float | None = None,
-        skill_id: str = "",
-    ) -> str:
-        """Run one provider-supplied text task directly on the active Core model.
-
-        This deliberately uses a narrow Pydantic AI Agent instead of the host chat
-        runner, so no capability selection or tool routing is performed.
-        """
+        timeout_seconds: float | None,
+        skill_id: str,
+        grounded: bool,
+        request_limit: int | None,
+    ) -> "GroundedTextResult":
+        """Run one direct text or live-search text stage on the bound Core model."""
         if not isinstance(prompt, str) or not prompt.strip() or not isinstance(system_prompt, str) or not system_prompt.strip():
             raise ProviderHttpRuntimeError(
                 "Provider text input is invalid", status_code=422, code="text_input_invalid"
             )
+        if request_limit is not None and (type(request_limit) is not int or request_limit < 1):
+            raise ProviderHttpRuntimeError(
+                "Provider request limit is invalid", status_code=422, code="text_input_invalid"
+            )
+        if grounded and timeout_seconds is None:
+            timeout_seconds = _DEFAULT_GROUNDED_TIMEOUT_SECONDS
         model, model_settings, semaphore, usage_token, usage_deps = await self._acquire_model(
             skill_id=skill_id,
             required_capabilities={},
@@ -664,42 +670,49 @@ class ProviderVisualRuntime:
                 status_code=503,
                 code="text_model_unavailable",
             )
+        vendor = str(getattr(usage_token, "provider", "") or getattr(model, "system", "") or "").strip().lower()
         try:
-            text_model_settings = dict(model_settings or {})
-            # The SDK's shared HTTP client has a finite platform default. Disable
-            # the request-level timeout for this provider-owned long-running text call.
-            text_model_settings["timeout"] = None
-            agent_options: dict[str, Any] = {}
+            if grounded:
+                model = _grounded_search_model(vendor, model)
+                settings, capabilities = _grounded_search_options(
+                    vendor, model_settings, timeout_seconds=float(timeout_seconds)
+                )
+            else:
+                settings = {**dict(model_settings or {}), "timeout": None}
+                capabilities = []
+            agent_options: dict[str, Any] = {"retries": 0} if grounded else {}
             if usage_token is not None and usage_deps is not None:
                 from app.atlasclaw.agent.model_usage import build_usage_hooks
                 from app.atlasclaw.core.deps import SkillDeps
 
-                agent_options.update(
-                    deps_type=SkillDeps,
-                    capabilities=[build_usage_hooks(usage_token)],
-                )
-            text_agent = Agent(
+                agent_options["deps_type"] = SkillDeps
+                capabilities = [build_usage_hooks(usage_token), *capabilities]
+            if capabilities:
+                agent_options["capabilities"] = capabilities
+            agent = Agent(
                 model,
                 output_type=str,
                 system_prompt=system_prompt,
-                model_settings=text_model_settings,
+                model_settings=settings,
                 **agent_options,
             )
+            run_kwargs: dict[str, Any] = {}
+            if request_limit is not None:
+                from pydantic_ai import UsageLimits
+
+                run_kwargs["usage_limits"] = UsageLimits(request_limit=request_limit)
             if usage_token is not None and usage_deps is not None:
                 from app.atlasclaw.agent.model_usage import usage_action
 
-                with usage_action("provider_bridge_text"):
-                    request = text_agent.run(prompt, deps=usage_deps)
-                    if timeout_seconds is None:
-                        result = await request
-                    else:
-                        result = await asyncio.wait_for(request, timeout=float(timeout_seconds))
+                action = "provider_bridge_grounded_text" if grounded else "provider_bridge_text"
+                with usage_action(action):
+                    call = agent.run(prompt, deps=usage_deps, **run_kwargs)
+                    result = await (call if timeout_seconds is None
+                                    else asyncio.wait_for(call, timeout=float(timeout_seconds)))
             else:
-                request = text_agent.run(prompt)
-                if timeout_seconds is None:
-                    result = await request
-                else:
-                    result = await asyncio.wait_for(request, timeout=float(timeout_seconds))
+                call = agent.run(prompt, **run_kwargs)
+                result = await (call if timeout_seconds is None
+                                else asyncio.wait_for(call, timeout=float(timeout_seconds)))
             finish_reason = _last_visual_finish_reason(result.new_messages())
             if finish_reason in {"length", "content_filter", "error"}:
                 raise ProviderHttpRuntimeError(
@@ -713,6 +726,18 @@ class ProviderVisualRuntime:
             ) from exc
         except ProviderHttpRuntimeError:
             raise
+        except pydantic_ai_exceptions.UserError as exc:
+            if grounded and "search" in str(exc).lower():
+                raise ProviderHttpRuntimeError(
+                    "The bound model does not support native web search",
+                    status_code=503,
+                    code="web_search_unsupported",
+                ) from exc
+            raise ProviderHttpRuntimeError(
+                f"Provider text model operation failed: {type(exc).__name__}",
+                status_code=502,
+                code="text_model_failed",
+            ) from exc
         except Exception as exc:
             output_token_limit_error = getattr(
                 pydantic_ai_exceptions, "OutputTokenLimitExceeded", None
@@ -723,6 +748,8 @@ class ProviderVisualRuntime:
                     status_code=502,
                     code="text_model_incomplete",
                 ) from exc
+            if grounded:
+                logger.warning("Provider grounded text model call failed (%s): %s", type(exc).__name__, exc)
             raise ProviderHttpRuntimeError(
                 f"Provider text model operation failed: {type(exc).__name__}",
                 status_code=502,
@@ -731,12 +758,142 @@ class ProviderVisualRuntime:
         finally:
             if semaphore is not None:
                 semaphore.release()
+        if grounded and not _web_search_completed(vendor, result.response):
+            raise ProviderHttpRuntimeError(
+                "The model returned no completed web search",
+                status_code=502,
+                code="web_search_not_completed",
+            )
         output = str(result.output or "")
         if not output.strip():
             raise ProviderHttpRuntimeError(
                 "Provider text model returned empty output", status_code=502, code="text_model_empty"
             )
-        return output
+        return GroundedTextResult(output=output, model=str(getattr(model, "model_name", "") or ""))
+
+    async def run_text(
+        self,
+        *,
+        prompt: str,
+        system_prompt: str,
+        timeout_seconds: float | None = None,
+        skill_id: str = "",
+    ) -> str:
+        """Run one provider-supplied text task directly on the active Core model."""
+        result = await self._run_text_stage(
+            prompt=prompt,
+            system_prompt=system_prompt,
+            timeout_seconds=timeout_seconds,
+            skill_id=skill_id,
+            grounded=False,
+            request_limit=None,
+        )
+        return result.output
+
+    async def run_grounded_text(
+        self,
+        *,
+        prompt: str,
+        system_prompt: str,
+        timeout_seconds: float | None = None,
+        skill_id: str = "",
+        request_limit: int = 1,
+    ) -> "GroundedTextResult":
+        """Run one provider text task with live web search verified by Core."""
+        return await self._run_text_stage(
+            prompt=prompt,
+            system_prompt=system_prompt,
+            timeout_seconds=timeout_seconds,
+            skill_id=skill_id,
+            grounded=True,
+            request_limit=request_limit,
+        )
+
+
+@dataclass(frozen=True)
+class GroundedTextResult:
+    """Text produced by a model call whose live web search Core verified."""
+
+    output: str
+    model: str = ""
+
+
+_DEEPSEEK_SEARCH_TOOL = {"type": "deepseek_web_search"}
+_OPENROUTER_WEB_PLUGIN = {"id": "web", "engine": "exa", "max_results": 5}
+_DEFAULT_GROUNDED_TIMEOUT_SECONDS = 600.0
+
+
+def _grounded_search_model(vendor: str, model: Any) -> Any:
+    """Return a model class that maps live web search citations for the bound vendor.
+
+    OpenRouter tokens are served through the OpenAI-compatible chat model, which
+    drops OpenRouter's ``annotations`` metadata. ``OpenRouterModel`` reuses the
+    same client and exposes ``url_citation`` annotations in ``provider_details``.
+    """
+    if vendor != "openrouter":
+        return model
+    from pydantic_ai.models.openai import OpenAIChatModel
+    from pydantic_ai.models.openrouter import OpenRouterModel
+    from pydantic_ai.providers.openrouter import OpenRouterProvider
+
+    if isinstance(model, OpenRouterModel) or not isinstance(model, OpenAIChatModel):
+        return model
+    return OpenRouterModel(model.model_name, provider=OpenRouterProvider(openai_client=model.client))
+
+
+def _grounded_search_options(
+    vendor: str,
+    model_settings: Any,
+    *,
+    timeout_seconds: float = _DEFAULT_GROUNDED_TIMEOUT_SECONDS,
+) -> tuple[dict[str, Any], list[Any]]:
+    """Return model settings and capabilities that enable the vendor's live web search."""
+    settings = dict(model_settings or {})
+    settings["timeout"] = float(timeout_seconds)
+    if vendor == "openrouter":
+        extra_body = dict(settings.get("extra_body") or {})
+        plugins = list(extra_body.get("plugins") or [])
+        if not any(isinstance(plugin, dict) and plugin.get("id") == "web" for plugin in plugins):
+            plugins.append(dict(_OPENROUTER_WEB_PLUGIN))
+        extra_body["plugins"] = plugins
+        settings["extra_body"] = extra_body
+        return settings, []
+    if vendor == "deepseek":
+        extra_body = dict(settings.get("extra_body") or {})
+        extra_body["tools"] = [*(extra_body.get("tools") or []), _DEEPSEEK_SEARCH_TOOL]
+        settings.update(thinking=True, openai_include_unmapped_response_data=True, extra_body=extra_body)
+        return settings, []
+    from pydantic_ai.capabilities.web_search import WebSearch
+
+    return settings, [WebSearch()]
+
+
+def _web_search_completed(vendor: str, response: Any) -> bool:
+    """Return whether the final model response proves a completed live search."""
+    details = getattr(response, "provider_details", None) or {}
+    if vendor == "openrouter":
+        # OpenRouter attaches the search sources it used as url_citation annotations.
+        return any(
+            isinstance(annotation, dict) and annotation.get("type") == "url_citation"
+            for annotation in details.get("annotations", []) or []
+        )
+    if vendor == "deepseek":
+        groups = details.get("unmapped", {}).get("message", {}).get("server_tool_calls", []) or []
+        return any(
+            isinstance(call, dict)
+            and call.get("status") == "completed"
+            and (call.get("action") or {}).get("type") == "search"
+            for group in groups if isinstance(group, dict)
+            for call in group.get("calls", []) or []
+        )
+    from pydantic_ai.messages import NativeToolReturnPart
+
+    return any(
+        isinstance(part, NativeToolReturnPart)
+        and part.tool_name == "web_search"
+        and getattr(part, "outcome", "success") == "success"
+        for part in getattr(response, "parts", ()) or ()
+    )
 
 
 def _last_visual_finish_reason(messages: Any) -> str | None:
@@ -1028,6 +1185,30 @@ class ProviderHttpContext:
             system_prompt=system_prompt,
             timeout_seconds=timeout_seconds,
             skill_id=skill_id,
+        )
+
+    async def run_grounded_text(
+        self,
+        *,
+        prompt: str,
+        system_prompt: str,
+        timeout_seconds: float | None = None,
+        skill_id: str = "",
+        request_limit: int = 1,
+    ) -> GroundedTextResult:
+        """Delegate one provider text task that requires a verified live web search."""
+        if self.visual_runtime is None:
+            raise ProviderHttpRuntimeError(
+                "A configured Agent model is required for this provider operation",
+                status_code=503,
+                code="text_model_unavailable",
+            )
+        return await self.visual_runtime.run_grounded_text(
+            prompt=prompt,
+            system_prompt=system_prompt,
+            timeout_seconds=timeout_seconds,
+            skill_id=skill_id,
+            request_limit=request_limit,
         )
 
 

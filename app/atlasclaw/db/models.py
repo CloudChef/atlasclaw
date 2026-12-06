@@ -16,7 +16,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text, JSON, UniqueConstraint
+from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, JSON, UniqueConstraint
 
 from sqlalchemy.dialects.mysql import JSON as MySQLJSON
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -467,3 +467,15 @@ class ModelConfigModel(Base):
 
     def __repr__(self) -> str:
         return f"<ModelConfigModel(id={self.id}, name={self.name}, provider={self.provider})>"
+
+
+class ExtensionCacheEntryModel(Base):
+    """A shared JSON result or a time-limited claim to calculate one."""
+
+    __tablename__ = "extension_cache_entries"
+    namespace: Mapped[str] = mapped_column(String(191), primary_key=True)
+    key_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    checked_at: Mapped[Optional[int]] = mapped_column(BigInteger)
+    payload: Mapped[Optional[dict]] = mapped_column(JSON(none_as_null=True))
+    lease_owner: Mapped[Optional[str]] = mapped_column(String(32))
+    lease_until: Mapped[Optional[int]] = mapped_column(BigInteger)
