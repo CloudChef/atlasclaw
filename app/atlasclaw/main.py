@@ -337,7 +337,9 @@ async def lifespan(app: FastAPI):
     print(f"[AtlasClaw] Channel manager initialized")
 
     # Scan providers for auth extensions only.
-    scan_results = ProviderScanner.scan_providers(providers_root)
+    scan_results = ProviderScanner.scan_providers(
+        providers_root, service_providers=config.service_providers or {}
+    )
     print(f"[AtlasClaw] Provider scan complete: {len(scan_results['auth'])} auth providers")
     
     # Load agent definitions - try database first, fallback to file-based
@@ -399,7 +401,9 @@ async def lifespan(app: FastAPI):
     _skill_registry = SkillRegistry()
     
     _global_provider_registry = ServiceProviderRegistry()
-    _global_provider_registry.load_from_directory(providers_root)
+    _global_provider_registry.load_from_directory(
+        providers_root, service_providers=config.service_providers or {}
+    )
 
     config_provider_instances: dict[str, dict[str, dict[str, Any]]] = {
         provider_type: dict(instances)
@@ -482,13 +486,16 @@ async def lifespan(app: FastAPI):
     print(f"[AtlasClaw] Registered {len(registered_tools)} built-in tools")
     
     # Load markdown skills from multiple sources.
-    # 1. Provider skills: load from ALL provider directories (not just
-    #    configured ones) so that hot-adding a provider instance at runtime
-    #    does not require a restart to pick up its skills.
+    # 1. Provider skills: packages requiring explicit configuration are opt-in.
+    #    Other packages remain discoverable for runtime instance configuration.
     loaded_provider_skill_count = 0
     if providers_root.exists():
         for provider_path in providers_root.iterdir():
             if provider_path.is_dir() and not provider_path.name.startswith(("_", ".")):
+                from app.atlasclaw.core.provider_activation import provider_is_configured
+
+                if not provider_is_configured(provider_path, config.service_providers or {}):
+                    continue
                 provider_skills = provider_path / "skills"
                 if provider_skills.exists():
                     provider_namespace = derive_provider_namespace(provider_path.name)

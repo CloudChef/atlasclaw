@@ -20,7 +20,9 @@ class ProviderScanner:
     """Scanner for loading provider-owned auth extensions and skill directories."""
 
     @classmethod
-    def scan_providers(cls, providers_dir: Path) -> Dict[str, Any]:
+    def scan_providers(
+        cls, providers_dir: Path, service_providers: Optional[dict[str, Any]] = None
+    ) -> Dict[str, Any]:
         """Scan providers directory for auth extensions and skill directories.
 
         Args:
@@ -37,6 +39,12 @@ class ProviderScanner:
 
         for provider_dir in providers_dir.iterdir():
             if not provider_dir.is_dir():
+                continue
+
+            from app.atlasclaw.core.provider_activation import provider_is_configured
+
+            if not provider_is_configured(provider_dir, service_providers):
+                logger.debug("Skipping provider scan without explicit config entry: %s", provider_dir.name)
                 continue
 
             provider_name = provider_dir.name

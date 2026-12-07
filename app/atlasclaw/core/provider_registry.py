@@ -125,10 +125,18 @@ class ServiceProviderRegistry:
         self._contexts: dict[str, ProviderContext] = {}  # LLM context for each provider
         self._schema_definitions: dict[str, Any] = {}
         self._http_routes: dict[str, tuple["ProviderHttpRouteDefinition", ...]] = {}
+        self._providers_root: Optional[Path] = None
+        self._service_providers: Optional[dict[str, Any]] = None
 
-    def load_from_directory(self, providers_dir: Path) -> int:
+    def load_from_directory(
+        self,
+        providers_dir: Path,
+        service_providers: Optional[dict[str, Any]] = None,
+    ) -> int:
         """Load provider templates from a providers directory."""
         providers_dir = Path(providers_dir).expanduser()
+        self._providers_root = providers_dir
+        self._service_providers = dict(service_providers) if service_providers is not None else None
         if not providers_dir.is_dir():
             logger.debug("providers directory does not exist: %s", providers_dir)
             return 0
@@ -142,6 +150,12 @@ class ServiceProviderRegistry:
         count = 0
         for sub in sorted(providers_dir.iterdir()):
             if not sub.is_dir() or sub.name.startswith(("_", ".")):
+                continue
+
+            from app.atlasclaw.core.provider_activation import provider_is_configured
+
+            if not provider_is_configured(sub, service_providers):
+                logger.debug("Skipping provider without explicit config entry: %s", sub.name)
                 continue
 
             md_path = self._find_provider_md(sub)
@@ -355,6 +369,20 @@ class ServiceProviderRegistry:
 
     def load_instances_from_config(self, config: dict[str, dict[str, Any]]) -> None:
         """Load provider instance configuration from atlasclaw config."""
+        from app.atlasclaw.core.config import get_config, get_config_path
+        from app.atlasclaw.core.provider_activation import filter_unconfigured_opt_in_providers
+        runtime_config = get_config()
+        providers_root = self._providers_root
+        if providers_root is None:
+            providers_root = Path(runtime_config.providers_root).expanduser()
+            if not providers_root.is_absolute():
+                config_path = get_config_path()
+                providers_root = (config_path.parent if config_path else Path.cwd()) / providers_root
+        config = filter_unconfigured_opt_in_providers(
+            config,
+            self._service_providers if self._service_providers is not None else (runtime_config.service_providers or {}),
+            providers_root,
+        )
         for provider_type, instances in config.items():
             if not isinstance(instances, dict):
                 logger.warning(
@@ -400,7 +428,7 @@ class ServiceProviderRegistry:
     def list_instances(self, provider_type: str) -> list[str]:
         instances = dict(self._instances.get(provider_type, {}))
         schema = self.get_provider_schema_definition(provider_type)
-        if getattr(schema, "extension_only", False):
+        if getattr(schema, "extension_only", False) and not getattr(schema, "requires_config_entry", False):
             instances.setdefault("default", {})
         return sorted(instances.keys())
 
@@ -435,7 +463,7 @@ class ServiceProviderRegistry:
             for provider_type, instances in self._instances.items()
         }
         for provider_type, schema in self._schema_definitions.items():
-            if getattr(schema, "extension_only", False):
+            if getattr(schema, "extension_only", False) and not getattr(schema, "requires_config_entry", False):
                 result.setdefault(provider_type, {}).setdefault("default", {})
         return result
 

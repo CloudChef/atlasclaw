@@ -43,7 +43,11 @@ PROVIDER_CONTEXT_PARAMETER = "provider_context"
 
 
 def is_extension_default(schema: Any, provider_instance: str) -> bool:
-    return bool(getattr(schema, "extension_only", False)) and provider_instance == "default"
+    return (
+        bool(getattr(schema, "extension_only", False))
+        and not bool(getattr(schema, "requires_config_entry", False))
+        and provider_instance == "default"
+    )
 
 
 def provider_allowed_operations(authz: Any, schema: Any, provider_type: str, provider_instance: str) -> tuple[str, ...]:
@@ -230,10 +234,14 @@ async def build_tool_provider_context(ctx: Any, provider_type: str) -> ProviderH
     schema = get_provider_schema_definition(normalized)
     if schema is None:
         raise ProviderHttpRuntimeError("Provider is not installed", status_code=404, code="provider_not_found")
+    api_context = get_api_context()
     selected = str(extra.get("provider_instance_name") or "").strip()
     if str(extra.get("provider_type") or "").strip().lower() == normalized and selected:
         instance = selected
-    elif getattr(schema, "extension_only", False):
+    elif (
+        getattr(schema, "extension_only", False)
+        and "default" in api_context.service_provider_registry.list_instances(normalized)
+    ):
         instance = "default"
     else:
         raise ProviderHttpRuntimeError(
@@ -241,7 +249,6 @@ async def build_tool_provider_context(ctx: Any, provider_type: str) -> ProviderH
             status_code=409,
             code="provider_instance_required",
         )
-    api_context = get_api_context()
     await ensure_provider_enabled(api_context, normalized, instance)
     if not is_extension_default(schema, instance) and not has_provider_instance_access(authz, normalized, instance):
         raise ProviderHttpRuntimeError(

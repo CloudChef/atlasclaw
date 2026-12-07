@@ -954,6 +954,12 @@ cd app/frontend && npm test
 
 ## 9. Extension Development
 
+Provider manifests may set `catalog.requires_config_entry: true` when a package
+must be explicitly enabled. Core activates such a package only when
+`service_providers` in `atlasclaw.json` contains at least one named instance
+with an object config. Database rows alone do not activate it. The default
+remains false so existing provider packages keep their current behavior.
+
 ### 9.1 Adding a Provider
 
 **Directory structure**:

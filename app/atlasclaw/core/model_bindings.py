@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select
@@ -327,6 +328,16 @@ class ModelBindingResolver:
                         policy_rows[(row.provider_type, row.instance_name)] = row
 
         candidate_instances = merge_provider_instances(db_instances, base_instances)
+        from app.atlasclaw.core.config import get_config_path
+        from app.atlasclaw.core.provider_activation import filter_unconfigured_opt_in_providers
+
+        providers_root = Path(getattr(self.config, "providers_root", "providers")).expanduser()
+        if not providers_root.is_absolute():
+            config_path = get_config_path()
+            providers_root = (config_path.parent if config_path else Path.cwd()) / providers_root
+        candidate_instances = filter_unconfigured_opt_in_providers(
+            candidate_instances, configured, providers_root
+        )
         configured_keys = {
             (str(provider_type), str(instance_name))
             for provider_type, provider_bucket in configured.items()

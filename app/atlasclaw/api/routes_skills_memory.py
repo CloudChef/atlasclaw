@@ -136,6 +136,10 @@ def _build_md_skill_catalog(ctx: APIContext) -> list[dict[str, Any]]:
         for provider_path in sorted(providers_root.iterdir(), key=lambda item: item.name.lower()):
             if not provider_path.is_dir() or provider_path.name.startswith(("_", ".")):
                 continue
+            from app.atlasclaw.core.provider_activation import provider_is_configured
+
+            if not provider_is_configured(provider_path, config.service_providers or {}):
+                continue
             provider_skills = provider_path / "skills"
             if not provider_skills.exists():
                 continue

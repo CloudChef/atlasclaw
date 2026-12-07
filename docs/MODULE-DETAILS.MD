@@ -351,6 +351,12 @@ Manages provider templates, instance configurations, and skill registration with
 
 **Class: `ServiceProviderRegistry`**
 
+Provider manifests can opt into explicit activation with
+`catalog.requires_config_entry: true`. The registry, provider scanner, and
+provider markdown-skill discovery honor this flag using `service_providers`
+keys from `atlasclaw.json`; persisted database instances alone do not activate
+the package. The default is `false` for backward compatibility.
+
 | Method | Signature | Description |
 |---|---|---|
 | `load_from_directory` | `(providers_dir: Path) -> int` | Load provider templates from directory |
