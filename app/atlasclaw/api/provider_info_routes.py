@@ -268,7 +268,7 @@ def _include_registered_extension_runtime_defaults(
     if not isinstance(definitions, dict):
         return
     for provider_type, definition in definitions.items():
-        if not bool(getattr(definition, "extension_only", False)):
+        if not bool(getattr(definition, "extension_only", False)) or bool(getattr(definition, "requires_config_entry", False)):
             continue
         try:
             routes = routes_getter(provider_type)

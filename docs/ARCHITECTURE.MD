@@ -316,6 +316,13 @@ Concrete providers are external packages discovered through `providers_root`.
 This repository documents runtime code, contracts, and loading behavior, not
 provider implementations.
 
+Provider manifests may set `catalog.requires_config_entry` to `true` for
+extensions that must be explicitly enabled in `service_providers`. Core checks
+for at least one named instance in `atlasclaw.json` before discovery, runtime
+registration, provider skill loading, or catalog/model exposure. Database-only
+rows do not activate these extensions. Providers without this flag retain the
+existing discovery behavior.
+
 ---
 
 ## 4. Application Bootstrap & Lifespan

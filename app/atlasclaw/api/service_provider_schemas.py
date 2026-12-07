@@ -326,6 +326,7 @@ class ProviderSchemaDefinition:
     role_resource_scope: dict[str, Any] = field(default_factory=dict)
     redaction_sensitive_fields: tuple[str, ...] = ()
     extension_only: bool = False
+    requires_config_entry: bool = False
     extensions_version: int = 0
     requires_host: str = ""
     ui_assets_root: str = _DEFAULT_UI_ASSETS_ROOT
@@ -533,6 +534,7 @@ class ProviderSchemaDefinition:
     def to_dict(self, field_defaults: Optional[dict[str, Any]] = None) -> dict[str, Any]:
         payload = {
             "provider_type": self.provider_type,
+            "catalog": {"requires_config_entry": self.requires_config_entry},
             "display_name": self.display_name,
             "name_i18n_key": self.name_i18n_key,
             "description": self.description,
@@ -902,6 +904,7 @@ def load_provider_schema_definition(
             _normalize_string_tuple(redaction.get("sensitive_fields"))
         ),
         extension_only=bool(catalog.get("extension_only", False)),
+        requires_config_entry=bool(catalog.get("requires_config_entry", False)),
         extensions_version=int(extensions.get("extensions_version", 0) or 0),
         requires_host=str(extensions.get("requires_host", "") or ""),
         ui_assets_root=str(extensions.get("ui_assets_root", _DEFAULT_UI_ASSETS_ROOT)),
