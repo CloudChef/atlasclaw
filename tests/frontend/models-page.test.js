@@ -273,6 +273,42 @@ test('keeps config identity and blank API key semantics when saving an edit', as
   expect(saved.api_key).toBeNull()
 })
 
+test('offers OpenRouter and saves its preset endpoint with a qualified model ID', async () => {
+  let saved
+  const originalFetch = global.fetch
+  global.fetch = jest.fn((url, options = {}) => {
+    const target = String(url)
+    if (target.endsWith('/api/providers')) return Promise.resolve(response({
+      openrouter: { base_url: 'https://openrouter.ai/api/v1', api_type: 'openai', models: [] }
+    }))
+    if (target.endsWith('/api/model-configs') && options.method === 'POST') {
+      saved = JSON.parse(options.body)
+      return Promise.resolve(response({ id: 'new-model', ...saved }))
+    }
+    return originalFetch(url, options)
+  })
+  await page.mount(root)
+  await flush()
+  root.querySelector('#btnCreateModelInPage').click()
+  const provider = root.querySelector('#modelProvider')
+  expect(provider.querySelector('option[value="openrouter"]').textContent).toBe('OpenRouter')
+  provider.value = 'openrouter'
+  provider.dispatchEvent(new Event('change', { bubbles: true }))
+  expect(root.querySelector('#modelBaseUrl').value).toBe('https://openrouter.ai/api/v1')
+  expect(root.querySelector('#modelBaseUrl').readOnly).toBe(true)
+  const model = root.querySelector('#modelModelId')
+  model.value = '__custom__'
+  model.dispatchEvent(new Event('change', { bubbles: true }))
+  root.querySelector('#modelModelIdCustom').value = 'vendor/model-name'
+  root.querySelector('#modelApiKey').value = 'test-key'
+  root.querySelector('#btnFormSave').click()
+  await flush()
+  expect(saved).toMatchObject({
+    provider: 'openrouter', model_id: 'vendor/model-name',
+    base_url: 'https://openrouter.ai/api/v1', api_type: 'openai', api_key: 'test-key'
+  })
+})
+
 test('resets noncustom endpoints from provider presets and only exposes a URL editor for Custom', async () => {
   const config = {
     id: 'config-1', name: 'legacy-name', display_name: 'Legacy Display Name',

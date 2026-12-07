@@ -29,6 +29,11 @@ Built-in provider preset
 # ============================================================
 
 BUILTIN_PROVIDERS: dict[str, ProviderPreset] = {
+    "openrouter": ProviderPreset(
+        base_url="https://openrouter.ai/api/v1",
+        api_type="openai",
+        env_key="OPENROUTER_API_KEY",
+    ),
     "openai": ProviderPreset(
         base_url="https://api.openai.com/v1",
         api_type="openai",
