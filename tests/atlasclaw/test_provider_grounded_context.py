@@ -99,3 +99,61 @@ async def test_provider_context_injection_hides_param_and_requires_authz(monkeyp
     monkeypatch.undo()
     denied = await wrapped(SimpleNamespace(deps=SimpleNamespace(extra={})), items=[1])
     assert denied["success"] is False and denied["error"]["code"] == "provider_authz_required"
+
+
+@pytest.mark.asyncio
+async def test_shared_runtime_context_keeps_cache_and_core_scoped_database(tmp_path, monkeypatch):
+    """The shared HTTP/tool builder must preserve both host contracts after rebasing."""
+    import json
+    from app.atlasclaw.core.provider_storage import ProviderDatabase, load_provider_schema
+    from app.atlasclaw.db.database import DatabaseManager, DatabaseConfig
+
+    package = tmp_path / "sample"
+    package.mkdir()
+    (package / "models.py").write_text(
+        "from sqlalchemy import MetaData,Table,Column,String\n"
+        "TABLES={'items':Table('items',MetaData(),Column('id',String(64),primary_key=True))}\n",
+        encoding="utf-8",
+    )
+    (package / "dbschema.json").write_text(json.dumps({
+        "format_version": 1, "schema_version": 1, "provider_type": "sample", "models": "models.py",
+        "resources": [{"name": "items", "table": "items", "scope": "shared",
+                       "operations": {"read": "@provider_user", "create": "@provider_user"}}],
+    }), encoding="utf-8")
+    manager = DatabaseManager()
+    await manager.initialize(DatabaseConfig(sqlite_path=str(tmp_path / "core.db")))
+    try:
+        await ProviderDatabase(manager, load_provider_schema(package), "sample", "default", "setup").initialize()
+
+        async def catalog():
+            return {"sample": {"default": {}}}
+
+        monkeypatch.setattr(provider_runtime_context, "get_provider_catalog_instances", catalog)
+        monkeypatch.setattr(provider_runtime_context, "get_db_manager", lambda: manager)
+        api = SimpleNamespace(
+            model_binding_resolver=None, agent_runner=None, skill_registry=None,
+            session_manager_router=SimpleNamespace(for_user=lambda _: SimpleNamespace(workspace_path=tmp_path)),
+            service_provider_registry=SimpleNamespace(_templates={"sample": SimpleNamespace(path=package)}),
+        )
+        authz = SimpleNamespace(
+            user=SimpleNamespace(user_id="login", extra={}, tenant_id="tenant", roles=["admin"]),
+            db_user=SimpleNamespace(id="core-user-id"), is_admin=True, effective_role_ids=("role-id",),
+        )
+        schema = SimpleNamespace(provider_type="sample", cache_namespaces={"items": {"ttl_seconds": 60}})
+        context = await provider_runtime_context.build_provider_runtime_context(
+            api, authz, provider_type="sample", provider_instance="default", schema=schema, allowed_operations=(),
+        )
+        assert context.host.cache is not None
+        assert context.host.db.user_id == "core-user-id"
+        assert context.host.db.role_ids == ("role-id",)
+        await context.host.db.create("items", {"id": "one"})
+        assert (await context.host.db.get("items", "one"))["id"] == "one"
+
+        authz.db_user = None
+        with pytest.raises(ProviderHttpRuntimeError) as error:
+            await provider_runtime_context.build_provider_runtime_context(
+                api, authz, provider_type="sample", provider_instance="default", schema=schema, allowed_operations=(),
+            )
+        assert error.value.status_code == 403
+    finally:
+        await manager.close()

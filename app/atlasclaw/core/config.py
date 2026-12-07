@@ -17,7 +17,7 @@ from typing import Optional, Any
 from pydantic import ValidationError
 from dotenv import load_dotenv
 
-from app.atlasclaw.core.config_schema import AtlasClawConfig
+from app.atlasclaw.core.config_schema import AtlasClawConfig, SqliteDatabaseConfig
 from app.atlasclaw.core.user_paths import user_runtime_dir
 
 
@@ -149,9 +149,27 @@ initializeConfiguration manager
             # Config validation failed, use defaults
             print(f"[ConfigManager] Config validation failed, using defaults: {e}")
             self._config = AtlasClawConfig()
+
+        self._normalize_config_paths()
         
         self._loaded = True
         return self._config
+
+    def _normalize_config_paths(self) -> None:
+        """Anchor relative runtime paths to the selected config file, or the CWD fallback."""
+        base = self._resolved_config_path.parent if self._resolved_config_path else Path.cwd()
+
+        def resolve(value: str) -> str:
+            path = Path(value).expanduser()
+            return str(path.resolve() if path.is_absolute() else (base / path).resolve())
+
+        self._config.workspace.path = resolve(self._config.workspace.path)
+        self._config.providers_root = resolve(self._config.providers_root)
+        if self._config.database is not None:
+            if self._config.database.sqlite is None and self._config.database.type == "sqlite":
+                self._config.database.sqlite = SqliteDatabaseConfig()
+            if self._config.database.sqlite is not None:
+                self._config.database.sqlite.path = resolve(self._config.database.sqlite.path)
     
     def _expand_env_vars(self, obj: Any) -> Any:
         """Recursively expand environment variable placeholders and decrypt encrypted values in config.

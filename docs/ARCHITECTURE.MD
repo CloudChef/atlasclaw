@@ -759,6 +759,20 @@ Agent-backed workflows use `context.host.agent` for user-scoped routing or to in
 an explicitly selected skill. Host Services also supplies per-user `data_dir` and
 provider-wide `shared_data_dir`.
 
+Provider packages may declare `dbschema.json` and a `TABLES` module. Core validates
+the declaration at startup, owns the physical tables and schema ledger, and injects
+an async `host.db` CRUD service into authenticated provider handlers. The shared
+`/api/providers/{provider_type}/{provider_instance}/storage/{resource}` adapter
+uses that same service and authorization policy and requires a short-lived Core
+capability issued to trusted provider code; normal browser bearer tokens cannot
+call generic CRUD directly. Resource filters, parent ownership,
+namespace and shared-role ACLs are enforced in Core; providers cannot submit SQL or
+write Core-owned owner/tenant/namespace fields. SQLite schema creation is serialized
+at startup. MySQL/HA schema changes require the explicit deployment initializer.
+New schemas with detected legacy sources remain unavailable until the migration
+ledger is verified and activated; retained backups do not re-gate an activated
+ledger. See the [Provider Unified DB runbook](./provider-db-migration-runbook.md).
+
 Provider handlers return eager JSON values or a materialized `Response` on
 `response: "binary"` routes. This lets Core close the request spool deterministically.
 See the [Provider Extension Standard](./PROVIDER-EXTENSION-STANDARD.md) for the
@@ -1121,6 +1135,15 @@ All sensitive data is encrypted at rest using **AES-256-GCM**:
 - Migrations located in `migrations/versions/`
 - Suitable for multi-node and production deployments
 - In HA, migrations are run once by the deployment initializer, not by application instances
+
+Provider databases track physical schema readiness separately from each configured
+provider instance's migration readiness. Runtime checks the instance gate even
+when physical DDL is cached; one instance's migration does not activate another.
+An already-migrated instance can be activated from a complete prior verification
+and its immutable migration ledger without replaying old snapshots over current
+business rows. Provider management catalogs use explicitly declared, projected
+metadata operations; ordinary resource reads and file access retain their normal
+role ACL checks.
 
 ---
 

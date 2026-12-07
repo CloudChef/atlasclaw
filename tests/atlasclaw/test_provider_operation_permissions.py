@@ -146,7 +146,7 @@ def test_runtime_route_declares_required_operation(tmp_path: Path) -> None:
     assert manifest.routes[0].required_operation == "library.access.manage"
 
 
-def test_provider_schema_exports_declared_operation_and_role_scope(tmp_path: Path) -> None:
+def test_provider_schema_exports_declared_operation_and_role_scope(tmp_path: Path, monkeypatch) -> None:
     """Core loads the provider operation catalog and generic role scope metadata."""
     provider_root = tmp_path / "schema-provider"
     provider_root.mkdir()
@@ -178,6 +178,13 @@ def test_provider_schema_exports_declared_operation_and_role_scope(tmp_path: Pat
     }), encoding="utf-8")
 
     definition = load_provider_directory_schema(provider_root)
+    # Role writes validate against manifests registered with the runtime. This
+    # test uses a temporary manifest, so expose that parsed definition to the
+    # same registry lookup used by the production authorization guard.
+    monkeypatch.setattr(
+        "app.atlasclaw.api.service_provider_schemas.get_provider_schema_definition",
+        lambda provider_type: definition if provider_type == "sample-provider" else None,
+    )
 
     assert definition.operation_permissions[0]["id"] == "library.manage"
     assert definition.to_dict()["runtime"]["role_resource_scope"]["list_path"] == "/access/roles/{role_id}/standards"

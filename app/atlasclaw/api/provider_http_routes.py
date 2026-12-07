@@ -26,6 +26,7 @@ from app.atlasclaw.api.provider_runtime_context import (
 )
 from app.atlasclaw.auth.guards import (
     AuthorizationContext,
+    effective_provider_operations,
     ensure_provider_instance_access,
     get_authorization_context,
 )
@@ -34,6 +35,12 @@ from app.atlasclaw.core.provider_http_runtime import (
     invoke_provider_http_handler,
 )
 
+from app.atlasclaw.core.provider_catalog import get_provider_catalog_instances
+from app.atlasclaw.core.provider_storage import (
+    ProviderDatabase, ProviderSchemaError, ProviderStorageError,
+    load_provider_schema, resolve_storage_namespace_aliases, verify_http_capability,
+)
+from app.atlasclaw.db import get_db_manager
 
 router = APIRouter(tags=["Provider Runtime API"])
 logger = logging.getLogger(__name__)
@@ -198,6 +205,97 @@ async def dispatch_provider_http_request(
         await ensure_provider_enabled(api_context, normalized_type, normalized_instance)
     except ProviderHttpRuntimeError as exc:
         raise HTTPException(status_code=exc.status_code, detail={"code": exc.code, "message": exc.detail}) from exc
+    if normalized_path.startswith("storage/"):
+        binding_resolver = getattr(api_context, "model_binding_resolver", None)
+        ensure_provider_instance_access(authz, normalized_type, normalized_instance)
+        catalog = await get_provider_catalog_instances()
+        effective_instances = getattr(binding_resolver, "effective_provider_instances", None)
+        if callable(effective_instances):
+            catalog = await effective_instances(catalog)
+        if normalized_instance not in catalog.get(normalized_type, {}):
+            raise HTTPException(status_code=404, detail="Provider instance not found")
+        runtime_config = dict(catalog[normalized_type][normalized_instance])
+        resource = normalized_path.removeprefix("storage/").strip("/")
+        if not resource or "/" in resource:
+            raise HTTPException(status_code=404, detail="Provider storage resource not found")
+        registry = getattr(api_context, "service_provider_registry", None)
+        template = getattr(registry, "_templates", {}).get(normalized_type)
+        if template is None or not (template.path / "dbschema.json").is_file():
+            raise HTTPException(status_code=404, detail="Provider storage is unavailable")
+        if not str(getattr(authz.db_user, "id", "") or ""):
+            raise HTTPException(status_code=403, detail="Core database identity is required")
+        try:
+            storage_schema = load_provider_schema(template.path)
+            action = {"GET": "read", "POST": "create", "PATCH": "update", "DELETE": "delete"}.get(request.method)
+            token = request.headers.get("X-AtlasClaw-Storage-Capability", "")
+            if not action or not verify_http_capability(
+                token, user_id=str(authz.db_user.id), provider_type=normalized_type,
+                instance=normalized_instance, resource=resource, action=action,
+            ):
+                raise HTTPException(status_code=403, detail="Provider storage capability is required")
+            declared_operations = [
+                str(operation)
+                for policy in storage_schema.resources.values()
+                for operation in policy.operations.values()
+                if operation and operation != "@provider_user"
+            ]
+            for policy in storage_schema.resources.values():
+                declared_operations.extend(
+                    operation for operation in (
+                        policy.manager_operation,
+                        *(policy.manager_operations or ()),
+                        *(policy.read_manager_operations or ()),
+                        *(policy.management_operations or ()),
+                        (policy.shared_acl or {}).get("manager_operation"),
+                    )
+                    if operation and operation != "@provider_user"
+                )
+            storage_operations = effective_provider_operations(
+                authz, normalized_type, normalized_instance, declared_operations
+            )
+            db = ProviderDatabase(
+                get_db_manager(), storage_schema, normalized_type,
+                normalized_instance, str(authz.db_user.id), str(authz.user.tenant_id or "default"),
+                tuple(authz.effective_role_ids), storage_operations,
+                is_admin=authz.is_admin,
+                namespace_aliases=resolve_storage_namespace_aliases(
+                    storage_schema, runtime_config,
+                    workspace=api_context.session_manager_router.for_user(str(authz.user.user_id or "")).workspace_path,
+                    provider_type=normalized_type,
+                ),
+            )
+            await db.initialize(verify_only=True)
+            payload = await request.json() if request.method in {"POST", "PUT", "PATCH"} else {}
+            if request.method == "GET":
+                import json
+                payload = {
+                    "filters": json.loads(request.query_params.get("filters", "{}")),
+                    "page": request.query_params.get("page", 1),
+                    "page_size": request.query_params.get("page_size", 20),
+                }
+            if request.method == "DELETE":
+                import json
+                payload = {"key": json.loads(request.query_params.get("key", "null"))}
+            if not isinstance(payload, dict):
+                raise HTTPException(status_code=422, detail="Storage request body must be an object")
+            if request.method == "GET":
+                result = await db.query(resource, payload.get("filters"), payload.get("order_by", ()),
+                                        int(payload.get("page", 1)), int(payload.get("page_size", 20)))
+            elif request.method == "POST":
+                result = await db.create(resource, payload.get("values", {}))
+            elif request.method == "PATCH":
+                result = await db.update(resource, payload.get("key"), payload.get("values", {}))
+            elif request.method == "DELETE":
+                result = await db.delete(resource, payload.get("key"))
+            else:
+                raise HTTPException(status_code=405, detail="Unsupported storage method")
+            return JSONResponse(jsonable_encoder(result))
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail="Provider storage operation is not authorized") from exc
+        except (ProviderSchemaError, ProviderStorageError) as exc:
+            raise HTTPException(status_code=503, detail="Provider storage is unavailable") from exc
+        except (ValueError, KeyError) as exc:
+            raise HTTPException(status_code=422, detail="Invalid provider storage request") from exc
     registry = getattr(api_context, "service_provider_registry", None)
     matcher = getattr(registry, "match_provider_http_route", None)
     if not callable(matcher):

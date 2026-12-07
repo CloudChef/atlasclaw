@@ -24,6 +24,21 @@ A **Provider** in AtlasClaw is a modular integration package that connects the A
 - **Configuration** - Connection parameters and settings
 - **Documentation** - How the Agent should use the integration
 
+Providers that persist relational business data may declare `dbschema.json` and
+`db/models.py` with SQLAlchemy `TABLES`. Use the Core-provided async
+`context.host.db` for CRUD and transactions; provider packages must not create a
+private database or copy Core users and roles. See the [Provider Extension
+Standard](./PROVIDER-EXTENSION-STANDARD.md) and
+[migration runbook](./provider-db-migration-runbook.md) for schema, ACL, and
+activation rules.
+
+For create-or-reuse by a non-primary business key, use Core's
+`create_or_get_by_unique_key(resource, values, unique_fields)`. The fields must
+exactly match one declared unique constraint or index and contain no null
+values. Core scopes the atomic
+insert and readback to the instance namespace and normal access policy, requires
+create and read authorization, and propagates unrelated integrity errors.
+
 ### Provider Types
 
 | Type | Description | Example |

@@ -373,6 +373,68 @@ Instance wrapper logic: when a skill is invoked, if the provider has a single in
 
 **Environment Variable Resolution**: Config values containing `${VAR_NAME}` or `${VAR_NAME:default}` are resolved at load time.
 
+### Provider relational storage (`core/provider_storage.py`)
+
+Provider `dbschema.json` declares resource policy and points to a provider-local
+`TABLES` mapping. `load_provider_schema()` validates paths, identifiers, version,
+resource names, model tables and manifest fingerprint without opening a database.
+`ProviderDatabase` supplies async `query`, `count`, `get`, `create`,
+`create_if_absent`, `update`,
+`delete`, `compare_and_update`, `has_shared_role_access`, and transaction methods over Core's initialized
+`DatabaseManager`. Keys must include the complete public primary key. Filters are
+typed field/operator values; raw SQL and arbitrary joins are not exposed. A
+manifest may additionally declare bounded association filters for indexed
+many-to-many lookups. The HTTP adapter requires an actor-bound, short-lived Core
+capability issued to trusted provider code. A
+ContextVar keeps sessions isolated between concurrent tasks. Core-owned namespace,
+tenant, owner, parent and shared-role ACL predicates apply to query and count.
+`create_if_absent` requires both create and read permission because it returns a
+row. It ignores only a duplicate public primary key within the caller's full
+namespace and access scope; other integrity failures propagate and existing
+association attribution is preserved. `create_or_get_by_unique_key` accepts only
+the exact fields of a declared unique constraint or index, rejects null key
+values (which SQL uniqueness does not guarantee), scopes the key and
+readback to the resource namespace and normal ACL, and reuses only that duplicate.
+SQLite targets the declared conflict key; MySQL/MariaDB uses a savepoint and
+matches the exact generated unique-key error before performing a scoped current
+read. Unrelated constraint failures propagate.
+
+Core initializes declared tables and records status in
+`atlasclaw_provider_schema_state`. SQLite initialization is serialized. MySQL and
+HA deployments run the explicit initializer before starting services. Schema
+fingerprint drift requires a declared migration; Core never drops provider tables.
+Declared upgrades currently support bounded `add_column` and `create_index`
+steps after checking the version chain and target `TABLES` definition. Other
+drift leaves the schema unavailable for manual repair.
+When startup finds configured legacy sources for a new schema, the ledger starts
+in `migration_required`; provider storage stays unavailable until import verifies
+and activates it. Existing activated ledgers remain ready even when retained source
+backups are present.
+
+Physical schema readiness and runtime-instance data readiness are separate ledger
+rows. The runtime checks the configured instance row on every bind, including when
+physical DDL is cached; one instance cannot activate another. New instances with
+confirmed empty legacy sources can be explicitly registered with
+`provider_db_init.py --register-empty-instance <name>`. Existing migrated instances
+must use `provider_db_migrate.py --bootstrap-verified` with their immutable source
+inventory and successful per-source verification evidence; that path checks the
+existing import ledger and never replays legacy records over live writes.
+The migration manifest must declare the exact `instance` selected by
+`--namespace`; per-file instance overrides must agree before any destination
+database is initialized. `--register-empty-instance` is limited to an explicit
+initializer, rejects configured legacy sources and per-instance business or
+migration-ledger rows, and only reuses aliased shared catalog data when a ready
+configured instance already attests the same resolved namespace. The initializer
+verifies the requested instance is ready before reporting success.
+
+Provider manifests may declare `management_operations` and a restrictive
+`management_fields` projection. The Core `management_query` and `management_get`
+methods require an exact declared operation and return only projected metadata
+under the same instance and tenant scope. `management_delete` is limited to
+operations explicitly declared for that mutation. These methods support
+authorization catalogs and scoped cleanup; normal `query` and `get` continue to
+enforce ordinary read and shared-role ACLs.
+
 ### 1.5.1 Provider HTTP Runtime (`core/provider_http_runtime.py`, `api/provider_http_routes.py`)
 
 `runtime-api.json` is an optional, fixed-name provider package manifest. Each route

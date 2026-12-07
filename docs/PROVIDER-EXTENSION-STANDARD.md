@@ -184,6 +184,53 @@ Unknown fields anywhere in the manifest are ignored. Unknown `ui.nav[].layout` v
   - API: `/api/providers/<provider_type>/<instance>/<path>`
 - Two providers cannot collide because the namespace is the provider type.
 
+### Provider relational database contract
+
+A provider may declare `dbschema.json` with `format_version`, `schema_version`,
+`provider_type`, a provider-local `models` path, resource policies and ordered
+migrations. The models module exports `TABLES: Mapping[str, sqlalchemy.Table]`;
+it must not create an engine, run SQL/DDL, import Core `Base`, or define users,
+roles or memberships. Core clones validated tables into collision-safe physical
+names and supplies the trusted namespace, tenant and owner values.
+
+The injected `context.host.db` exposes async `query`, `count`, `get`, `create`,
+`update`, `delete`, `compare_and_update` and `transaction`. Filters use only
+declared field/operator/value objects (`eq`, `in`, `contains`, `is_null`); there
+is no SQL or expression API. Primary-key operations require every public key
+field. Protected owner, tenant, namespace and key values cannot be reassigned.
+`compare_and_update` is an atomic conditional write. If a transaction rolls
+back for recognized transient SQLite busy/locked or MySQL deadlock/lock-timeout
+contention, Core raises `ProviderStorageConflict` after rollback; callers may
+retry the operation in a new transaction. Other storage, authorization and
+integrity errors are not converted to this retry signal.
+Resource operations are explicit; `@provider_user` is reserved for ordinary
+requests after Core has authorized access to the provider instance. Shared ACLs
+may declare `grant_resource`, `parent_field`, `grant_parent_field`, `role_field`,
+`all_roles_value`, and `manager_operation`. Through-parent relations can name a
+`via_resource`, `via_child_field`, and `via_parent_field` so linked resources
+inherit the parent's visibility policy. A resource-level `namespace_alias`
+resolves from the trusted storage root named by a `legacy_sources` descriptor,
+or from `storage_namespace_aliases` when explicitly configured. Core derives an
+opaque stable group identity from the canonical root; instances using the same
+root share rows, while different roots remain isolated. Raw paths and request
+values are never namespace keys.
+
+If a provider must call Core's HTTP CRUD adapter from its own trusted backend,
+it obtains a short-lived `db.issue_http_capability(resource, actions)` token and
+sends it in `X-AtlasClaw-Storage-Capability`. The credential is bound to the Core
+database user, provider type, instance, resource, allowed CRUD actions, purpose,
+and expiry. Core still checks current provider-instance and role grants. A normal
+browser or bearer-authenticated request cannot call the generic adapter directly.
+
+`/api/providers/{provider_type}/{provider_instance}/storage/{resource}` is the
+capability-protected HTTP CRUD adapter to the same Core service. SQLite schema
+setup is serialized during startup. Run
+`python scripts/provider_db_init.py --config atlasclaw.json` before a MySQL/HA
+service starts. Schema upgrades support declared additive `add_column` and
+`create_index` steps; other drift fails closed. A schema with configured legacy
+sources stays unavailable until import verification activates its ledger record.
+See `provider-db-migration-runbook.md`.
+
 ---
 
 ### 4.4 Provider-owned skills
@@ -902,5 +949,5 @@ All future points are additive. Existing v1 providers keep loading without chang
 
 1. Should provider pages be allowed to open external network requests (`connect-src`)? Default: no; provider backend performs external calls.
 2. Should admin users see other users' provider documents? Default: no in v1.
-3. Where do provider-owned SQLite files live in HA deployments? Default: `workspace/.provider-data/<provider_type>/`; HA requires shared storage or v2 job/store API.
+3. Where does provider data live in HA deployments? Relational metadata uses the Core database through `host.db`; provider files still require shared storage accessible to every worker. Providers must not create private SQLite databases.
 4. Do we expose a provider settings page in v1, or only `config_schema` forms? Default: forms only; settings panel in v1.1.

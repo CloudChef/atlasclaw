@@ -100,19 +100,21 @@ class DatabaseConfig:
     @classmethod
     def from_config(cls, config: dict[str, Any]) -> "DatabaseConfig":
         """Create DatabaseConfig from atlasclaw.json config dict."""
-        db_config = config.get("database", {})
+        db_config = config.get("database") or {}
         db_type = db_config.get("type", "sqlite")
+        sqlite_config = db_config.get("sqlite") or {}
+        mysql_config = db_config.get("mysql") or {}
 
         return cls(
             db_type=db_type,
-            sqlite_path=db_config.get("sqlite", {}).get("path", "./data/atlasclaw.db"),
-            mysql_host=db_config.get("mysql", {}).get("host"),
-            mysql_port=db_config.get("mysql", {}).get("port", 3306),
-            mysql_database=db_config.get("mysql", {}).get("database"),
-            mysql_user=db_config.get("mysql", {}).get("user"),
-            mysql_password=db_config.get("mysql", {}).get("password"),
-            mysql_charset=db_config.get("mysql", {}).get("charset", "utf8mb4"),
-            mysql_tls=_resolve_mysql_tls(db_config.get("mysql", {}).get("tls", True)),
+            sqlite_path=sqlite_config.get("path", "./data/atlasclaw.db"),
+            mysql_host=mysql_config.get("host"),
+            mysql_port=mysql_config.get("port", 3306),
+            mysql_database=mysql_config.get("database"),
+            mysql_user=mysql_config.get("user"),
+            mysql_password=mysql_config.get("password"),
+            mysql_charset=mysql_config.get("charset", "utf8mb4"),
+            mysql_tls=_resolve_mysql_tls(mysql_config.get("tls", True)),
             pool_size=db_config.get("pool_size", 5),
             max_overflow=db_config.get("max_overflow", 10),
             pool_pre_ping=db_config.get("pool_pre_ping", False),
