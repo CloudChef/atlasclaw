@@ -25,7 +25,8 @@ from app.atlasclaw.db.database import DatabaseConfig, init_database
 
 
 async def _initialize(config_path: str | None, provider_filter: str | None,
-                      register_empty_instances: set[str] | None = None) -> int:
+                      register_empty_instances: set[str] | None = None,
+                      verify_only: bool = False) -> int:
     manager_config = ConfigManager(config_path).load()
     config_dict = manager_config.model_dump(mode="python")
     workspace_path = Path(manager_config.workspace.path)
@@ -34,6 +35,8 @@ async def _initialize(config_path: str | None, provider_filter: str | None,
     if not provider_root.is_dir():
         raise FileNotFoundError(f"providers_root does not exist: {provider_root}")
     register_empty_instances = register_empty_instances or set()
+    if verify_only and register_empty_instances:
+        raise ValueError("--verify-only cannot be combined with --register-empty-instance")
     available_instances: set[str] = set()
     for root in (path for path in provider_root.iterdir() if path.is_dir()):
         if ((provider_filter and root.name != provider_filter)
@@ -89,6 +92,11 @@ async def _initialize(config_path: str | None, provider_filter: str | None,
                     db_manager, schema, root.name, str(instance_name), "__initializer__",
                     namespace_aliases=namespace_aliases,
                 )
+                if verify_only:
+                    await database.initialize(verify_only=True)
+                    print(f"verified {root.name}/{instance_name} schema v{schema.schema_version}")
+                    initialized += 1
+                    continue
                 initialize_options = {
                     "allow_migration_required": True,
                     "gate_new_schema": source_present,
@@ -160,11 +168,19 @@ def main() -> int:
         "--register-empty-instance", action="append", default=[],
         help="Explicitly activate a named configured instance after confirming it has no legacy sources",
     )
+    parser.add_argument(
+        "--verify-only", action="store_true",
+        help="Verify provider schemas and activation state without initializing or migrating them",
+    )
     args = parser.parse_args()
+    if args.verify_only and args.register_empty_instance:
+        parser.error("--verify-only cannot be combined with --register-empty-instance")
     config_path = str(Path(args.config).resolve()) if args.config else None
     if config_path:
         os.environ["ATLASCLAW_CONFIG"] = config_path
-    return asyncio.run(_initialize(config_path, args.provider, set(args.register_empty_instance)))
+    return asyncio.run(_initialize(
+        config_path, args.provider, set(args.register_empty_instance), args.verify_only,
+    ))
 
 
 if __name__ == "__main__":
