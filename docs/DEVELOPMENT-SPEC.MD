@@ -32,6 +32,25 @@
 
 ## 1. General Principles
 
+### Provider relational storage
+
+Provider packages declare business tables in `dbschema.json` plus SQLAlchemy
+`TABLES`; they never open a database or import Core identity models. Core owns
+physical naming, migrations, sessions, and async CRUD. Runtime database values
+must be bound parameters with allowlisted fields/operators. Enforce the declared
+operation, trusted namespace, tenant, owner, parent and role ACL predicates for
+reads, counts and writes. Use `compare_and_update` for state transitions that
+must be atomic. Keep transactions short and do file or model work outside them.
+MySQL/HA DDL runs through the explicit deployment initializer.
+
+For management-only catalog operations, declare an exact `management_operations`
+allowlist and the smallest safe `management_fields` projection. Use Core's
+metadata-only methods for catalogs and parent-existence checks; do not use them to
+return file paths, payloads, or content. Keep parent namespace, tenant, and owner
+constraints in force. Any blocking copy, hashing, parsing, or extraction in an
+async provider request must run off the event loop, and cancellation must join
+the worker before releasing locks or cleaning its workspace.
+
 ### 1.1 Readability First
 
 Code is read more often than it is written. Prioritize clarity over cleverness.

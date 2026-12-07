@@ -6,7 +6,10 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional
+
+if TYPE_CHECKING:
+    from app.atlasclaw.core.provider_storage import ProviderDatabase
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +28,7 @@ class ProviderUser:
     effective_role_ids: tuple[str, ...] = ()
     allowed_operations: tuple[str, ...] = ()
     locale: str = ""
+    storage_user_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -72,6 +76,7 @@ class ProviderHostServices:
     # Database-backed cache shared across nodes; None when the manifest declares
     # no ``extensions.cache.namespaces`` (Host API 1.1).
     cache: Any = None
+    db: Optional["ProviderDatabase"] = None
 
     @property
     def api_version(self) -> str:
@@ -136,6 +141,7 @@ def coerce_user(user: Any) -> ProviderUser:
     """Build a ProviderUser from a core UserInfo-like object."""
     return ProviderUser(
         user_id=str(getattr(user, "user_id", "") or "anonymous"),
+        storage_user_id=str(getattr(user, "extra", {}).get("db_user_id", "") if isinstance(getattr(user, "extra", {}), dict) else ""),
         display_name=str(getattr(user, "display_name", "") or ""),
         tenant_id=str(getattr(user, "tenant_id", "") or "default"),
         is_admin=bool(getattr(user, "is_admin", False)),

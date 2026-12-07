@@ -31,6 +31,10 @@ from app.atlasclaw.core.provider_http_runtime import (
     ProviderHttpRuntimeError,
     ProviderVisualRuntime,
 )
+from app.atlasclaw.core.provider_storage import (
+    ProviderDatabase, ProviderSchemaError, ProviderStorageError,
+    load_provider_schema, resolve_storage_namespace_aliases,
+)
 from app.atlasclaw.core.security_guard import ensure_user_work_dir
 from app.atlasclaw.db import get_db_manager
 from app.atlasclaw.db.models import RoleModel
@@ -94,6 +98,7 @@ async def build_provider_runtime_context(
     workspace_path = api_context.session_manager_router.for_user(user_id).workspace_path
     provider_user = ProviderUser(
         user_id=user_id or "anonymous",
+        storage_user_id=str(getattr(getattr(authz, "db_user", None), "id", "") or ""),
         display_name=str(getattr(user, "display_name", "") or ""),
         tenant_id=str(getattr(user, "tenant_id", "") or "default"),
         is_admin=bool(authz.is_admin),
@@ -143,6 +148,28 @@ async def build_provider_runtime_context(
         role_directory_loader=list_active_roles if role_directory_allowed else None,
         cache=build_provider_cache(schema),
     )
+    provider_db = None
+    registry = getattr(api_context, "service_provider_registry", None)
+    provider_templates = getattr(registry, "_templates", {})
+    provider_template = provider_templates.get(provider_type)
+    if provider_template is not None and (provider_template.path / "dbschema.json").is_file():
+        try:
+            if not provider_user.storage_user_id:
+                raise ProviderHttpRuntimeError("Core database identity is required for provider storage", status_code=403, code="provider_storage_identity_required")
+            storage_schema = load_provider_schema(provider_template.path)
+            provider_db = ProviderDatabase(
+                get_db_manager(), storage_schema, provider_type, provider_instance,
+                provider_user.storage_user_id, provider_user.tenant_id,
+                provider_user.effective_role_ids, allowed_operations,
+                is_admin=provider_user.is_admin,
+                namespace_aliases=resolve_storage_namespace_aliases(
+                    storage_schema, runtime_config, workspace=workspace_path, provider_type=provider_type,
+                ),
+            )
+            await provider_db.initialize()
+        except (ProviderSchemaError, ProviderStorageError) as exc:
+            raise ProviderHttpRuntimeError("Provider database schema unavailable", status_code=503, code="provider_storage_unavailable") from exc
+    host_services.db = provider_db
     admission = ProviderAdmission(
         provider_type=provider_type,
         instance_name=provider_instance,

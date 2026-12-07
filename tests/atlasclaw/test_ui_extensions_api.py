@@ -223,6 +223,64 @@ def test_disabled_provider_http_request_returns_safe_forbidden_envelope(
     }
 
 
+def test_provider_storage_http_requires_capability_and_uses_core_service(client, monkeypatch, tmp_path) -> None:
+    import json
+    from app.atlasclaw.core.provider_storage import ProviderDatabase, load_provider_schema
+
+    # The HTTP dispatcher uses the service registry's configured provider root.
+    provider_path = Path(tmp_path) / "audit-report"
+    (provider_path / "dbschema.json").write_text(json.dumps({
+        "format_version": 1, "schema_version": 1, "provider_type": "audit-report",
+        "models": "models.py", "resources": [{"name": "documents", "table": "documents",
+            "scope": "owner", "owner_field": "owner_id", "operations": {"read": "@provider_user"},
+            "read_manager_operations": ["library.read.all"]}],
+    }), encoding="utf8")
+    (provider_path / "models.py").write_text(
+        "from sqlalchemy import MetaData,Table,Column,String\n"
+        "m=MetaData()\nTABLES={'documents':Table('documents',m,Column('id',String(64),primary_key=True),Column('owner_id',String(64)))}\n",
+        encoding="utf8",
+    )
+    registry = client.app.state.test_api_context.service_provider_registry
+    monkeypatch.setitem(registry._templates, "audit-report", SimpleNamespace(path=provider_path))
+    client.app.state.test_authz.db_user = SimpleNamespace(id="user-uuid")
+    import app.atlasclaw.api.provider_http_routes as provider_http_module
+    monkeypatch.setattr(provider_http_module, "get_api_context", lambda: client.app.state.test_api_context)
+
+    async def catalog():
+        return {"audit-report": {"default": {}}}
+
+    monkeypatch.setattr(provider_http_module, "get_provider_catalog_instances", catalog)
+    normal = client.get("/api/providers/audit-report/default/storage/documents")
+    assert normal.status_code == 403, normal.text
+    client.app.state.test_authz.permissions = RoleService.normalize_permissions({"providers": {
+        "allow_all": True,
+        "provider_permissions": [{"provider_type": "audit-report", "instance_name": "default",
+                                  "allowed": True, "operations": ["library.read.all"]}],
+    }})
+
+    schema = load_provider_schema(provider_path)
+    issuer = ProviderDatabase(None, schema, "audit-report", "default", "user-uuid")
+    token = issuer.issue_http_capability("documents", ("read",))
+
+    captured_operations = []
+
+    class FakeDatabase:
+        def __init__(self, *_args, **kwargs):
+            captured_operations.extend(_args[7])
+        async def initialize(self, **_kwargs): pass
+        async def query(self, *_args, **_kwargs):
+            return {"items": [{"id": "d1"}], "total": 1, "page": 1, "page_size": 20}
+
+    monkeypatch.setattr(provider_http_module, "ProviderDatabase", FakeDatabase)
+    response = client.get(
+        "/api/providers/audit-report/default/storage/documents",
+        headers={"X-AtlasClaw-Storage-Capability": token},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["items"][0]["id"] == "d1"
+    assert captured_operations == ["library.read.all"]
+
+
 def test_provider_http_request_uses_fresh_reenabled_instance_config(
     client: TestClient,
     monkeypatch,

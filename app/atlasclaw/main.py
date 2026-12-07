@@ -426,6 +426,45 @@ async def lifespan(app: FastAPI):
     if merged_provider_instances:
         _global_provider_registry.load_instances_from_config(merged_provider_instances)
 
+    # Register provider-owned tables once at startup; request handlers only bind
+    # their scoped facade and never run DDL. MySQL/HA preparation is external.
+    if db_initialized and getattr(get_db_manager()._config, "db_type", "sqlite") == "sqlite":
+        from app.atlasclaw.core.provider_storage import (
+            ProviderDatabase,
+            ProviderSchemaError,
+            ProviderStorageError,
+            has_legacy_sources,
+            load_provider_schema,
+            resolve_storage_namespace_aliases,
+        )
+        configured_provider_instances = _global_provider_registry.get_all_instance_configs()
+        for provider_type, template in getattr(_global_provider_registry, "_templates", {}).items():
+            if not (template.path / "dbschema.json").is_file():
+                continue
+            try:
+                declaration = load_provider_schema(template.path)
+                instances = configured_provider_instances.get(provider_type, {})
+                if not isinstance(instances, dict):
+                    continue
+                for instance_name, instance_config in instances.items():
+                    initializer = ProviderDatabase(
+                        get_db_manager(), declaration, provider_type, str(instance_name), "__initializer__",
+                        namespace_aliases=resolve_storage_namespace_aliases(
+                            declaration, instance_config, workspace=workspace_path,
+                            provider_type=provider_type,
+                        ),
+                    )
+                    source_present = has_legacy_sources(
+                        declaration, {str(instance_name): instance_config},
+                        workspace=workspace_path, provider_type=provider_type,
+                    )
+                    await initializer.initialize(
+                        gate_new_schema=source_present,
+                        allow_migration_required=True,
+                    )
+            except (ProviderSchemaError, ProviderStorageError) as exc:
+                print(f"[AtlasClaw] Provider database unavailable: {provider_type}: {exc}")
+
     available_providers = {}
     provider_instances = _global_provider_registry.get_all_instance_configs()
 

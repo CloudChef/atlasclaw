@@ -39,6 +39,33 @@ class TestConfigWorkspaceLoading:
         # Workspace config should override global
         assert config.model.primary == "workspace-model"
 
+    def test_relative_runtime_paths_use_selected_config_directory_from_other_cwd(self, tmp_path, monkeypatch):
+        config_dir = tmp_path / "configuration"
+        config_dir.mkdir()
+        config_path = config_dir / "atlasclaw.json"
+        config_path.write_text(json.dumps({
+            "workspace": {"path": "./state"},
+            "providers_root": "./provider-packages",
+            "database": {"type": "sqlite", "sqlite": {"path": "./data/core.db"}},
+        }), encoding="utf-8")
+        launch_dir = tmp_path / "elsewhere"
+        launch_dir.mkdir()
+        monkeypatch.chdir(launch_dir)
+        monkeypatch.setenv("ATLASCLAW_CONFIG", str(config_path))
+
+        manager = ConfigManager().load()
+
+        assert Path(manager.workspace.path) == (config_dir / "state").resolve()
+        assert Path(manager.providers_root) == (config_dir / "provider-packages").resolve()
+        assert Path(manager.database.sqlite.path) == (config_dir / "data" / "core.db").resolve()
+
+    def test_explicit_null_sqlite_branch_uses_config_relative_default(self, tmp_path):
+        config_path = tmp_path / "atlasclaw.json"
+        config_path.write_text(json.dumps({"database": {"type": "sqlite", "sqlite": None}}),
+                               encoding="utf-8")
+        config = ConfigManager(str(config_path)).load()
+        assert Path(config.database.sqlite.path) == (tmp_path / "data" / "atlasclaw.db").resolve()
+
     def test_load_user_config(self, tmp_path):
         """场景：加载用户区配置
         
@@ -147,7 +174,7 @@ class TestConfigWorkspaceLoading:
 
         # Should have default values for missing items
         assert config.log_level.value == "debug"
-        assert config.workspace.path == "./.atlasclaw"  # default value
+        assert Path(config.workspace.path) == (tmp_path / ".atlasclaw").resolve()
 
     def test_legacy_channels_root_is_ignored(self, tmp_path):
         """Legacy channels_root should be tolerated but not surfaced in config."""
