@@ -41,6 +41,10 @@ _SENSITIVE_KEY_TOKENS = (
     "set-cookie",
 )
 
+# Avoid parsing multi-megabyte base64 image or large document-audit JSON payloads
+# on the asyncio event loop inside HTTP trace hooks.
+_MAX_LOGGABLE_HTTP_BODY_BYTES = 65536
+
 
 @dataclass(frozen=True)
 class TraceContext:
@@ -229,6 +233,27 @@ def build_http_request_log_payload(
     return payload
 
 
+def _request_is_streaming(request: httpx2.Request) -> bool:
+    try:
+        content = request.content
+    except Exception:
+        return False
+    if not content:
+        return False
+    if len(content) > _MAX_LOGGABLE_HTTP_BODY_BYTES:
+        # Fast bounded scan at the edges of JSON payloads without full json.loads.
+        head = content[:4096]
+        tail = content[-4096:]
+        return (
+            b'"stream": true' in head
+            or b'"stream":true' in head
+            or b'"stream": true' in tail
+            or b'"stream":true' in tail
+        )
+    request_body = _decode_possible_json(content)
+    return bool(request_body.get("stream")) if isinstance(request_body, dict) else False
+
+
 def build_http_response_log_payload(
     response: httpx2.Response,
     trace_context: Optional[TraceContext],
@@ -237,8 +262,7 @@ def build_http_response_log_payload(
 ) -> dict[str, Any]:
     """Build a safe response log payload without consuming streaming bodies."""
     request = response.request
-    request_body = _extract_request_body(request)
-    streaming = bool(request_body.get("stream")) if isinstance(request_body, dict) else False
+    streaming = _request_is_streaming(request)
     body_snapshot: Any
     if streaming or not response.is_closed:
         body_snapshot = "[streaming response body not captured]"
@@ -264,6 +288,8 @@ def create_traced_http_client(provider_name: str) -> httpx2.AsyncClient:
     """Create an async HTTP client with request/response trace logging hooks."""
 
     async def _on_request(request: httpx2.Request) -> None:
+        if not logger.isEnabledFor(logging.INFO):
+            return
         logger.info(
             "llm_http_request %s",
             build_http_request_log_payload(
@@ -274,6 +300,8 @@ def create_traced_http_client(provider_name: str) -> httpx2.AsyncClient:
         )
 
     async def _on_response(response: httpx2.Response) -> None:
+        if not logger.isEnabledFor(logging.INFO):
+            return
         logger.info(
             "llm_http_response %s",
             build_http_response_log_payload(
@@ -285,6 +313,11 @@ def create_traced_http_client(provider_name: str) -> httpx2.AsyncClient:
 
     return httpx2.AsyncClient(
         trust_env=True,
+        limits=httpx2.Limits(
+            max_connections=128,
+            max_keepalive_connections=64,
+            keepalive_expiry=60.0,
+        ),
         event_hooks={"request": [_on_request], "response": [_on_response]},
     )
 
@@ -298,6 +331,9 @@ def _extract_request_body(request: httpx2.Request) -> Any:
     if not content:
         return ""
 
+    if len(content) > _MAX_LOGGABLE_HTTP_BODY_BYTES:
+        return {"omitted": "large_payload", "content_bytes": len(content)}
+
     return _decode_possible_json(content)
 
 
@@ -309,6 +345,9 @@ def _extract_response_body(response: httpx2.Response) -> Any:
 
     if not content:
         return ""
+
+    if len(content) > _MAX_LOGGABLE_HTTP_BODY_BYTES:
+        return {"omitted": "large_payload", "content_bytes": len(content)}
 
     return _decode_possible_json(content)
 
