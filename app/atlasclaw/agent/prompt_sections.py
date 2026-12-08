@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import json
-import platform
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
@@ -924,16 +923,6 @@ def build_heartbeats(
     lines.append("")
     lines.append(heartbeat_markdown.strip())
     return "\n".join(lines)
-
-
-def build_runtime_info() -> str:
-    """Build runtime environment info section."""
-    return f"""## Runtime
-
-Host: {platform.node()}
-OS: {platform.system()} {platform.release()}
-Python: {platform.python_version()}
-Framework: AtlasClaw v0.1.0"""
 
 
 def _format_tool_signature(tool: dict) -> str:
