@@ -2098,3 +2098,11 @@ def test_execution_prompt_context_excludes_selector_only_default_skill() -> None
     assert "default.item" not in prompt
     assert "Selector-only default." not in prompt
     assert "ITEM-1" in prompt
+
+
+def test_prompt_builder_omits_server_runtime_section(tmp_path) -> None:
+    builder = PromptBuilder(PromptBuilderConfig(workspace_path=str(tmp_path)))
+    for mode in (PromptMode.FULL, PromptMode.MINIMAL):
+        prompt = builder.build(mode_override=mode)
+        assert "## Runtime" not in prompt and "\nOS:" not in prompt
+    assert "runtime" not in {s["id"] for s in builder._get_section_breakdown()}

@@ -246,10 +246,7 @@ class PromptBuilder:
         
         # 10. Current Date & Time()
         parts.append(self._build_datetime())
-        
-        # 13. Runtime(runtime information)
-        parts.append(self._build_runtime_info())
-        
+
         return "\n\n".join(p for p in parts if p)
 
     def consume_warnings(self) -> list[str]:
@@ -442,10 +439,7 @@ convertworkspace workspace
     
     def _build_heartbeats(self) -> str:
         return prompt_sections.build_heartbeats()
-    
-    def _build_runtime_info(self) -> str:
-        return prompt_sections.build_runtime_info()
-    
+
     def get_context_info(self, detail: bool = False) -> dict:
         """Return prompt context metrics used by the `/context` command."""
         workspace = Path(self.config.workspace_path).expanduser()
@@ -533,7 +527,6 @@ get system prompt
             ("workspace", "Workspace", len(self._build_workspace_info())),
             ("documentation", "Documentation", len(self._build_documentation())),
             ("datetime", "DateTime", len(self._build_datetime())),
-            ("runtime", "Runtime", len(self._build_runtime_info())),
         ]
         
         if self.config.sandbox.enabled:
