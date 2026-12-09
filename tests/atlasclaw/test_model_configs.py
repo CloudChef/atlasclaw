@@ -846,3 +846,27 @@ class TestEncryptionUtilities:
 
         # Short keys should be fully masked
         assert masked == "****"
+
+
+@pytest.mark.asyncio
+async def test_commit_and_refresh_runtime_tokens_runs_after_commit(monkeypatch):
+    """Route writes commit first and immediately invoke runtime token_policy.refresh_tokens."""
+    from types import SimpleNamespace
+    from app.atlasclaw.api import deps_context, model_config_routes
+
+    events: list[str] = []
+
+    class FakeSession:
+        async def commit(self):
+            events.append("commit")
+
+    async def fake_refresh():
+        events.append("refresh")
+
+    fake_ctx = SimpleNamespace(
+        agent_runner=SimpleNamespace(token_policy=SimpleNamespace(refresh_tokens=fake_refresh))
+    )
+    monkeypatch.setattr(deps_context, "_api_context", fake_ctx)
+    await model_config_routes._commit_and_refresh_runtime_tokens(FakeSession())
+    assert events == ["commit", "refresh"]
+
