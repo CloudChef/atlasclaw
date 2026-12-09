@@ -482,7 +482,12 @@ class DatabaseConfig(BaseModel):
     mysql: Optional[MySqlDatabaseConfig] = Field(default=None, description="MySQL configuration")
     pool_size: int = Field(default=5, ge=1, description="Connection pool size (MySQL only)")
     max_overflow: int = Field(default=10, ge=0, description="Max overflow connections (MySQL only)")
-    pool_pre_ping: bool = Field(default=False, description="Enable SQLAlchemy pool pre-ping for MySQL connections")
+    pool_pre_ping: bool = Field(default=True, description="Enable SQLAlchemy pool pre-ping for MySQL connections")
+    pool_recycle: int = Field(
+        default=1800,
+        ge=-1,
+        description="Recycle MySQL pooled connections after N seconds (-1 disables recycling)",
+    )
     echo: bool = Field(default=False, description="Echo SQL statements for debugging")
 
 

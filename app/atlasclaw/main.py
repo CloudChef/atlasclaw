@@ -297,6 +297,7 @@ async def lifespan(app: FastAPI):
                     "pool_size": config.database.pool_size,
                     "max_overflow": config.database.max_overflow,
                     "pool_pre_ping": config.database.pool_pre_ping,
+                    "pool_recycle": config.database.pool_recycle,
                     "echo": config.database.echo,
                 }
             })

@@ -8,6 +8,7 @@ Supports SQLite (open source) and MySQL (enterprise) backends.
 
 from __future__ import annotations
 
+import inspect
 import logging
 import os
 import ssl
@@ -58,6 +59,34 @@ def build_mysql_connect_args(tls: bool) -> dict[str, Any]:
     return {"ssl": ssl_ctx}
 
 
+def _ensure_aiomysql_ping_compat() -> None:
+    """Guard against legacy SQLAlchemy aiomysql ping(self, reconnect) lacking a default.
+
+    Older SQLAlchemy releases defined AsyncAdapt_aiomysql_connection.ping(self, reconnect)
+    without default False (CC-158165), causing TypeError when do_ping() invoked ping().
+    On modern SQLAlchemy versions where reconnect already defaults to False this is a no-op.
+    """
+    try:
+        from sqlalchemy.dialects.mysql.aiomysql import AsyncAdapt_aiomysql_connection
+    except Exception:
+        return
+    orig_ping = getattr(AsyncAdapt_aiomysql_connection, "ping", None)
+    if not callable(orig_ping):
+        return
+    try:
+        reconnect_param = inspect.signature(orig_ping).parameters.get("reconnect")
+    except (TypeError, ValueError):
+        return
+    if reconnect_param is None or reconnect_param.default is not inspect.Parameter.empty:
+        return
+
+    def _compat_ping(self: Any, reconnect: bool = False) -> Any:
+        return orig_ping(self, reconnect)
+
+    AsyncAdapt_aiomysql_connection.ping = _compat_ping  # type: ignore[method-assign]
+    logger.info("Applied legacy aiomysql ping(reconnect=False) compatibility wrapper")
+
+
 class Base(DeclarativeBase):
     """Base class for all SQLAlchemy models."""
 
@@ -80,7 +109,8 @@ class DatabaseConfig:
         mysql_tls: bool = True,
         pool_size: int = 5,
         max_overflow: int = 10,
-        pool_pre_ping: bool = False,
+        pool_pre_ping: bool = True,
+        pool_recycle: int = 1800,
         echo: bool = False,
     ):
         self.db_type = db_type
@@ -95,6 +125,7 @@ class DatabaseConfig:
         self.pool_size = pool_size
         self.max_overflow = max_overflow
         self.pool_pre_ping = pool_pre_ping
+        self.pool_recycle = pool_recycle
         self.echo = echo
 
     @classmethod
@@ -117,7 +148,8 @@ class DatabaseConfig:
             mysql_tls=_resolve_mysql_tls(mysql_config.get("tls", True)),
             pool_size=db_config.get("pool_size", 5),
             max_overflow=db_config.get("max_overflow", 10),
-            pool_pre_ping=db_config.get("pool_pre_ping", False),
+            pool_pre_ping=db_config.get("pool_pre_ping", True),
+            pool_recycle=db_config.get("pool_recycle", 1800),
             echo=db_config.get("echo", False),
         )
 
@@ -181,16 +213,24 @@ class DatabaseManager:
                 poolclass=NullPool,
             )
         else:
-            # MySQL with connection pooling
+            # MySQL with connection pooling, pre-ping, and idle connection recycling
+            if config.pool_pre_ping:
+                _ensure_aiomysql_ping_compat()
             self._engine = create_async_engine(
                 url,
                 echo=config.echo,
                 pool_size=config.pool_size,
                 max_overflow=config.max_overflow,
                 pool_pre_ping=config.pool_pre_ping,
+                pool_recycle=config.pool_recycle,
                 connect_args=build_mysql_connect_args(config.mysql_tls),
             )
-            logger.info(f"MySQL TLS enabled: {config.mysql_tls}")
+            logger.info(
+                "MySQL pool initialized (tls=%s, pre_ping=%s, pool_recycle=%s)",
+                config.mysql_tls,
+                config.pool_pre_ping,
+                config.pool_recycle,
+            )
 
         # Create session factory
         self._session_factory = async_sessionmaker(
