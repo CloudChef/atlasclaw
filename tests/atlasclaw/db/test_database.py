@@ -120,6 +120,7 @@ class TestDatabaseManager:
             await manager.initialize(config)
 
         assert create_async_engine.call_args.kwargs["pool_pre_ping"] is pool_pre_ping
+        assert create_async_engine.call_args.kwargs["pool_recycle"] == 1800
 
         await manager.close()
 
@@ -168,10 +169,11 @@ class TestDatabaseConfig:
         )
         assert config.db_type == "mysql"
         assert config.mysql_host == "localhost"
-        assert config.pool_pre_ping is False
+        assert config.pool_pre_ping is True
+        assert config.pool_recycle == 1800
 
     def test_mysql_pool_pre_ping_can_be_configured(self):
-        """Test configuring MySQL pool pre-ping."""
+        """Test configuring MySQL pool pre-ping and pool_recycle."""
         config = DatabaseConfig.from_config({
             "database": {
                 "type": "mysql",
@@ -182,10 +184,29 @@ class TestDatabaseConfig:
                     "user": "user",
                     "password": "pass",
                 },
-                "pool_pre_ping": True,
+                "pool_pre_ping": False,
+                "pool_recycle": 900,
             }
         })
-        assert config.pool_pre_ping is True
+        assert config.pool_pre_ping is False
+        assert config.pool_recycle == 900
+
+    def test_aiomysql_legacy_ping_compat_wrapper(self):
+        """Ensure legacy ping(self, reconnect) lacking a default gets wrapped safely."""
+        from sqlalchemy.dialects.mysql.aiomysql import AsyncAdapt_aiomysql_connection
+        from app.atlasclaw.db.database import _ensure_aiomysql_ping_compat
+
+        calls: list[bool] = []
+
+        def legacy_ping(self, reconnect):  # no default, matching CC-158165
+            calls.append(reconnect)
+
+        with patch.object(AsyncAdapt_aiomysql_connection, "ping", legacy_ping):
+            _ensure_aiomysql_ping_compat()
+            AsyncAdapt_aiomysql_connection.ping(object())  # type: ignore[misc]
+            AsyncAdapt_aiomysql_connection.ping(object(), False)  # type: ignore[misc]
+
+        assert calls == [False, False]
 
     def test_mysql_schema_preserves_tls_for_runtime_configuration(self):
         mysql = MySqlDatabaseConfig(tls=False)
