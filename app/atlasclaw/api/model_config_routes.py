@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -29,6 +30,23 @@ from app.atlasclaw.db.schemas import (
 )
 
 router = APIRouter(tags=["Database API"])
+logger = logging.getLogger(__name__)
+
+
+async def _commit_and_refresh_runtime_tokens(session: AsyncSession) -> None:
+    """Commit model config writes and immediately refresh the live runtime token pool."""
+    await session.commit()
+    try:
+        from app.atlasclaw.api import deps_context
+
+        api_context = getattr(deps_context, "_api_context", None)
+        runner = getattr(api_context, "agent_runner", None)
+        token_policy = getattr(runner, "token_policy", None)
+        refresh_tokens = getattr(token_policy, "refresh_tokens", None)
+        if callable(refresh_tokens):
+            await refresh_tokens()
+    except Exception:  # noqa: BLE001 - change is already committed and re-read on next resolve()
+        logger.warning("Immediate runtime token pool refresh failed after model config update", exc_info=True)
 
 
 def _file_model_configs(request: Request) -> list[FileModelConfigResponse]:
@@ -89,7 +107,9 @@ async def create_model_config(
         raise HTTPException(status_code=409, detail=f"Model config '{model_data.name}' already exists")
 
     model = await ModelConfigService.create(session, model_data)
-    return _model_config_to_response(model)
+    response = _model_config_to_response(model)
+    await _commit_and_refresh_runtime_tokens(session)
+    return response
 
 
 @router.get("/model-configs", response_model=ModelConfigListResponse)
@@ -148,7 +168,9 @@ async def update_model_config(
     model = await ModelConfigService.update(session, config_id, model_data)
     if model is None:
         raise HTTPException(status_code=404, detail="Model config not found")
-    return _model_config_to_response(model)
+    response = _model_config_to_response(model)
+    await _commit_and_refresh_runtime_tokens(session)
+    return response
 
 
 @router.delete("/model-configs/{config_id}", status_code=204)
@@ -164,3 +186,4 @@ async def delete_model_config(
     deleted = await ModelConfigService.delete(session, config_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Model config not found")
+    await _commit_and_refresh_runtime_tokens(session)
