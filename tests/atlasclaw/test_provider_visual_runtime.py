@@ -795,3 +795,64 @@ async def test_run_text_enforces_timeout(monkeypatch: pytest.MonkeyPatch) -> Non
     assert len(agent.calls) == 1
     assert "retries" not in captured
     assert supplied_timeouts == [0.01]
+
+
+def test_apply_reasoning_effort_respects_defaults_and_maps_openrouter_and_deepseek() -> None:
+    apply_effort = visual_runtime_module._apply_reasoning_effort
+    base = {"max_tokens": 16384}
+
+    assert apply_effort(base, vendor="openrouter", reasoning_effort=None) == base
+    assert apply_effort(base, vendor="openrouter", reasoning_effort="low") == {
+        "max_tokens": 16384,
+        "extra_body": {"reasoning": {"effort": "low"}},
+    }
+    assert apply_effort(
+        base,
+        vendor="openai",
+        base_url="https://openrouter.ai/api/v1",
+        reasoning_effort="minimal",
+    ) == {
+        "max_tokens": 16384,
+        "extra_body": {"reasoning": {"effort": "minimal"}},
+    }
+    assert apply_effort(base, vendor="deepseek", reasoning_effort="minimal") == {
+        "max_tokens": 16384,
+        "extra_body": {"thinking": {"type": "disabled"}},
+    }
+    assert apply_effort(base, vendor="deepseek", reasoning_effort="medium") == base
+
+
+@pytest.mark.asyncio
+async def test_run_text_stream_mode_uses_run_stream_for_real_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import asynccontextmanager
+
+    class _FakeRealAgent:
+        stream_calls = []
+
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        @asynccontextmanager
+        async def run_stream(self, user_prompt, **_kwargs):
+            self.stream_calls.append(user_prompt)
+
+            class _Stream:
+                response = SimpleNamespace()
+
+                async def get_output(self):
+                    return "streamed-ok"
+
+                def new_messages(self):
+                    return [SimpleNamespace(kind="response", finish_reason="stop")]
+
+            yield _Stream()
+
+        async def run(self, *_args, **_kwargs):
+            pytest.fail("stream=True must use run_stream on real Agent instances")
+
+    monkeypatch.setattr(visual_runtime_module, "Agent", _FakeRealAgent)
+    runtime = ProviderVisualRuntime(SimpleNamespace(agent=SimpleNamespace(model=object(), model_settings={})))
+
+    result = await runtime.run_text(prompt="hello", system_prompt="sys", stream=True)
+    assert result == "streamed-ok"
+    assert _FakeRealAgent.stream_calls == ["hello"]

@@ -349,3 +349,21 @@ async def test_model_trace_client_uses_current_sdk_transport(caplog) -> None:
                 await hook(request)
         assert "llm_http_request" in caplog.text
         assert "secret-test-key" not in caplog.text
+
+
+def test_http_request_log_payload_omits_large_body_without_json_parsing() -> None:
+    trace = resolve_trace_context("agent:main:user:u1:web:dm:peer-1", run_id="run-large")
+    large_content = b'{"model":"test","image":"data:image/png;base64,' + (b"A" * 100_000) + b'"}'
+    request = httpx2.Request(
+        "POST",
+        "https://openrouter.ai/api/v1/chat/completions",
+        headers={"Authorization": "Bearer secret-key"},
+        content=large_content,
+    )
+
+    payload = build_http_request_log_payload(request, trace, provider_name="openrouter")
+    assert payload["headers"]["Authorization"] == "[REDACTED]"
+    assert payload["body_snapshot"] == {
+        "omitted": "large_payload",
+        "content_bytes": len(large_content),
+    }

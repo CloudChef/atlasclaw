@@ -219,7 +219,12 @@ class ProviderVisualRuntime:
         """
         return self._binding_resolver is not None or self._model is not None
 
-    async def visual_cache_identity(self, *, skill_id: str = "") -> str:
+    async def visual_cache_identity(
+        self,
+        *,
+        skill_id: str = "",
+        reasoning_effort: str | None = None,
+    ) -> str:
         """Resolve the currently authorized visual model identity without making a request.
 
         The returned value is an opaque digest. Missing credential fingerprints or
@@ -237,6 +242,14 @@ class ProviderVisualRuntime:
             )
             if not fingerprint or not actor_id or not self._provider_type or not self._provider_instance:
                 return ""
+            vendor = str(getattr(token, "provider", "") or getattr(model, "system", "") or "").strip().lower()
+            base_url = str(getattr(token, "base_url", "") or "").strip()
+            effective_settings = _apply_reasoning_effort(
+                _effective_visual_settings(settings),
+                vendor=vendor,
+                base_url=base_url,
+                reasoning_effort=reasoning_effort,
+            )
             return _visual_cache_digest(
                 actor_id=actor_id,
                 provider_type=self._provider_type,
@@ -245,7 +258,7 @@ class ProviderVisualRuntime:
                 credential_fingerprint=fingerprint,
                 model_name=str(getattr(token, "model", "") or self.model_name),
                 capabilities=getattr(token, "capabilities", {}),
-                model_settings=_effective_visual_settings(settings),
+                model_settings=effective_settings,
             )
         finally:
             if semaphore is not None:
@@ -447,6 +460,8 @@ class ProviderVisualRuntime:
         media_type: str | None = None,
         identifier: str = "",
         images: list[dict[str, Any]] | None = None,
+        reasoning_effort: str | None = None,
+        stream: bool = False,
     ) -> str:
         """Run one provider-supplied visual prompt with the active Agent model.
 
@@ -489,7 +504,14 @@ class ProviderVisualRuntime:
                     deps_type=SkillDeps,
                     capabilities=[build_usage_hooks(usage_token)],
                 )
-            visual_model_settings = dict(model_settings or {})
+            vendor = str(getattr(usage_token, "provider", "") or getattr(model, "system", "") or "").strip().lower()
+            base_url = str(getattr(usage_token, "base_url", "") or "").strip()
+            visual_model_settings = _apply_reasoning_effort(
+                dict(model_settings or {}),
+                vendor=vendor,
+                base_url=base_url,
+                reasoning_effort=reasoning_effort,
+            )
             # Match text bridging: provider-owned long-running work must not inherit
             # a finite transport timeout from the host Agent configuration.
             visual_model_settings["timeout"] = None
@@ -557,11 +579,15 @@ class ProviderVisualRuntime:
                     with usage_action("provider_bridge_visual"):
                         with capture_run_messages() as captured_messages:
                             result = await run_with_optional_timeout(
-                                visual_agent.run(parts, deps=usage_deps)
+                                _run_agent_stream_or_direct(
+                                    visual_agent, parts, deps=usage_deps, use_stream=stream,
+                                )
                             )
                 else:
                     with capture_run_messages() as captured_messages:
-                        result = await run_with_optional_timeout(visual_agent.run(parts))
+                        result = await run_with_optional_timeout(
+                            _run_agent_stream_or_direct(visual_agent, parts, use_stream=stream)
+                        )
                 captured_messages = captured_messages or list(result.new_messages())
                 response_summaries = _safe_response_summaries(captured_messages)
                 finish_reason = _last_visual_finish_reason(captured_messages)
@@ -632,7 +658,7 @@ class ProviderVisualRuntime:
                     credential_fingerprint=token_fingerprint,
                     model_name=str(getattr(usage_token, "model", "") or getattr(model, "model_name", "")),
                     capabilities=getattr(usage_token, "capabilities", {}),
-                    model_settings=_effective_visual_settings(model_settings),
+                    model_settings=visual_model_settings,
                 )
             return ProviderVisualResult(str(result.output or ""), cache_identity)
         finally:
@@ -648,6 +674,8 @@ class ProviderVisualRuntime:
         skill_id: str,
         grounded: bool,
         request_limit: int | None,
+        reasoning_effort: str | None = None,
+        stream: bool = False,
     ) -> "GroundedTextResult":
         """Run one direct text or live-search text stage on the bound Core model."""
         if not isinstance(prompt, str) or not prompt.strip() or not isinstance(system_prompt, str) or not system_prompt.strip():
@@ -671,6 +699,7 @@ class ProviderVisualRuntime:
                 code="text_model_unavailable",
             )
         vendor = str(getattr(usage_token, "provider", "") or getattr(model, "system", "") or "").strip().lower()
+        base_url = str(getattr(usage_token, "base_url", "") or "").strip()
         try:
             if grounded:
                 model = _grounded_search_model(vendor, model)
@@ -678,7 +707,12 @@ class ProviderVisualRuntime:
                     vendor, model_settings, timeout_seconds=float(timeout_seconds)
                 )
             else:
-                settings = {**dict(model_settings or {}), "timeout": None}
+                settings = _apply_reasoning_effort(
+                    {**dict(model_settings or {}), "timeout": None},
+                    vendor=vendor,
+                    base_url=base_url,
+                    reasoning_effort=reasoning_effort,
+                )
                 capabilities = []
             agent_options: dict[str, Any] = {"retries": 0} if grounded else {}
             if usage_token is not None and usage_deps is not None:
@@ -706,11 +740,17 @@ class ProviderVisualRuntime:
 
                 action = "provider_bridge_grounded_text" if grounded else "provider_bridge_text"
                 with usage_action(action):
-                    call = agent.run(prompt, deps=usage_deps, **run_kwargs)
+                    call = _run_agent_stream_or_direct(
+                        agent, prompt, deps=usage_deps, run_kwargs=run_kwargs,
+                        use_stream=bool(stream and not grounded),
+                    )
                     result = await (call if timeout_seconds is None
                                     else asyncio.wait_for(call, timeout=float(timeout_seconds)))
             else:
-                call = agent.run(prompt, **run_kwargs)
+                call = _run_agent_stream_or_direct(
+                    agent, prompt, run_kwargs=run_kwargs,
+                    use_stream=bool(stream and not grounded),
+                )
                 result = await (call if timeout_seconds is None
                                 else asyncio.wait_for(call, timeout=float(timeout_seconds)))
             finish_reason = _last_visual_finish_reason(result.new_messages())
@@ -778,6 +818,8 @@ class ProviderVisualRuntime:
         system_prompt: str,
         timeout_seconds: float | None = None,
         skill_id: str = "",
+        reasoning_effort: str | None = None,
+        stream: bool = False,
     ) -> str:
         """Run one provider-supplied text task directly on the active Core model."""
         result = await self._run_text_stage(
@@ -787,6 +829,8 @@ class ProviderVisualRuntime:
             skill_id=skill_id,
             grounded=False,
             request_limit=None,
+            reasoning_effort=reasoning_effort,
+            stream=stream,
         )
         return result.output
 
@@ -947,6 +991,82 @@ def _effective_visual_settings(settings: Any) -> dict[str, Any]:
     result = dict(settings or {})
     result["timeout"] = None
     return result
+
+
+_ALLOWED_REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high"})
+
+
+def _apply_reasoning_effort(
+    settings: Mapping[str, Any] | None,
+    *,
+    vendor: str,
+    base_url: str = "",
+    reasoning_effort: str | None = None,
+) -> dict[str, Any]:
+    """Apply an optional stage reasoning-effort hint without altering default calls."""
+    result = dict(settings or {})
+    if not isinstance(reasoning_effort, str) or not reasoning_effort.strip():
+        return result
+    effort = reasoning_effort.strip().lower()
+    if effort not in _ALLOWED_REASONING_EFFORTS:
+        return result
+    is_openrouter = vendor == "openrouter" or "openrouter.ai" in base_url.lower()
+    if is_openrouter:
+        extra_body = dict(result.get("extra_body") or {})
+        existing = extra_body.get("reasoning")
+        reasoning_cfg = dict(existing) if isinstance(existing, Mapping) else {}
+        if effort == "none":
+            reasoning_cfg = {"enabled": False}
+        else:
+            reasoning_cfg["effort"] = effort
+        extra_body["reasoning"] = reasoning_cfg
+        result["extra_body"] = extra_body
+    elif vendor == "deepseek":
+        if effort in {"none", "minimal"}:
+            extra_body = dict(result.get("extra_body") or {})
+            extra_body["thinking"] = {"type": "disabled"}
+            result["extra_body"] = extra_body
+    elif vendor == "openai":
+        result["openai_reasoning_effort"] = "low" if effort in {"none", "minimal"} else effort
+    return result
+
+
+@dataclass(frozen=True)
+class _StreamedBridgeResult:
+    """Adapter exposing `.output`, `.new_messages()`, and `.response` from `run_stream`."""
+
+    output: Any
+    _messages: tuple[Any, ...]
+    response: Any = None
+
+    def new_messages(self) -> list[Any]:
+        return list(self._messages)
+
+
+async def _run_agent_stream_or_direct(
+    agent: Any,
+    user_prompt: Any,
+    *,
+    deps: Any = None,
+    run_kwargs: Mapping[str, Any] | None = None,
+    use_stream: bool = False,
+) -> Any:
+    """Stream real PydanticAI agents when requested; call `.run` otherwise."""
+    kwargs = dict(run_kwargs or {})
+    if deps is not None:
+        kwargs["deps"] = deps
+    if (
+        use_stream
+        and isinstance(Agent, type)
+        and isinstance(agent, Agent)
+        and callable(getattr(agent, "run_stream", None))
+    ):
+        async with agent.run_stream(user_prompt, **kwargs) as stream:
+            output = await stream.get_output()
+            messages = tuple(stream.new_messages())
+            response = getattr(stream, "response", None)
+            return _StreamedBridgeResult(output=output, _messages=messages, response=response)
+    return await agent.run(user_prompt, **kwargs)
 
 
 def _safe_exception_chain(error: BaseException) -> list[str]:
@@ -1112,11 +1232,19 @@ class ProviderHttpContext:
         """
         return bool(self.visual_runtime is not None and self.visual_runtime.available)
 
-    async def visual_cache_identity(self, *, skill_id: str = "") -> str:
+    async def visual_cache_identity(
+        self,
+        *,
+        skill_id: str = "",
+        reasoning_effort: str | None = None,
+    ) -> str:
         """Return the fresh authorized identity eligible for visual result reuse."""
         if self.visual_runtime is None:
             return ""
-        return await self.visual_runtime.visual_cache_identity(skill_id=skill_id)
+        kwargs: dict[str, Any] = {"skill_id": skill_id}
+        if reasoning_effort is not None:
+            kwargs["reasoning_effort"] = reasoning_effort
+        return await self.visual_runtime.visual_cache_identity(**kwargs)
 
     async def run_visual(
         self,
@@ -1129,6 +1257,8 @@ class ProviderHttpContext:
         media_type: str | None = None,
         identifier: str = "",
         images: list[dict[str, Any]] | None = None,
+        reasoning_effort: str | None = None,
+        stream: bool = False,
     ) -> str:
         """Delegate bounded provider visual input through Core's model bridge.
 
@@ -1140,6 +1270,8 @@ class ProviderHttpContext:
             media_type: MIME type for the legacy single image.
             identifier: Safe legacy asset label used in errors.
             images: Ordered image dictionaries with data, media_type, and identifier.
+            reasoning_effort: Optional reasoning effort hint for structural/extraction calls.
+            stream: Whether to stream responses on real PydanticAI agents.
 
         Returns:
             Text output from the active model.
@@ -1154,16 +1286,21 @@ class ProviderHttpContext:
                 status_code=503,
                 code="visual_model_unavailable",
             )
-        return await self.visual_runtime.run_visual(
-            prompt=prompt,
-            system_prompt=system_prompt,
-            timeout_seconds=timeout_seconds,
-            skill_id=skill_id,
-            data=data,
-            media_type=media_type,
-            identifier=identifier,
-            images=images,
-        )
+        kwargs: dict[str, Any] = {
+            "prompt": prompt,
+            "system_prompt": system_prompt,
+            "timeout_seconds": timeout_seconds,
+            "skill_id": skill_id,
+            "data": data,
+            "media_type": media_type,
+            "identifier": identifier,
+            "images": images,
+        }
+        if reasoning_effort is not None:
+            kwargs["reasoning_effort"] = reasoning_effort
+        if stream:
+            kwargs["stream"] = True
+        return await self.visual_runtime.run_visual(**kwargs)
 
     async def run_text(
         self,
@@ -1172,6 +1309,8 @@ class ProviderHttpContext:
         system_prompt: str,
         timeout_seconds: float | None = None,
         skill_id: str = "",
+        reasoning_effort: str | None = None,
+        stream: bool = False,
     ) -> str:
         """Delegate one provider text task through Core's model bridge."""
         if self.visual_runtime is None:
@@ -1180,12 +1319,17 @@ class ProviderHttpContext:
                 status_code=503,
                 code="text_model_unavailable",
             )
-        return await self.visual_runtime.run_text(
-            prompt=prompt,
-            system_prompt=system_prompt,
-            timeout_seconds=timeout_seconds,
-            skill_id=skill_id,
-        )
+        kwargs: dict[str, Any] = {
+            "prompt": prompt,
+            "system_prompt": system_prompt,
+            "timeout_seconds": timeout_seconds,
+            "skill_id": skill_id,
+        }
+        if reasoning_effort is not None:
+            kwargs["reasoning_effort"] = reasoning_effort
+        if stream:
+            kwargs["stream"] = True
+        return await self.visual_runtime.run_text(**kwargs)
 
     async def run_grounded_text(
         self,
