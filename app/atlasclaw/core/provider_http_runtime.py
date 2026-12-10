@@ -673,6 +673,7 @@ class ProviderVisualRuntime:
         timeout_seconds: float | None,
         skill_id: str,
         grounded: bool,
+        require_web_search: bool = True,
         request_limit: int | None,
         reasoning_effort: str | None = None,
         stream: bool = False,
@@ -701,7 +702,17 @@ class ProviderVisualRuntime:
         vendor = str(getattr(usage_token, "provider", "") or getattr(model, "system", "") or "").strip().lower()
         base_url = str(getattr(usage_token, "base_url", "") or "").strip()
         try:
-            if grounded:
+            use_grounded = grounded
+            if grounded and not _supports_native_web_search(vendor, model):
+                if require_web_search:
+                    raise ProviderHttpRuntimeError(
+                        "The bound model does not support native web search",
+                        status_code=503,
+                        code="web_search_unsupported",
+                    )
+                logger.info("Provider grounded text skipping unsupported native web search (%s)", vendor or "model")
+                use_grounded = False
+            if use_grounded:
                 model = _grounded_search_model(vendor, model)
                 settings, capabilities = _grounded_search_options(
                     vendor, model_settings, timeout_seconds=float(timeout_seconds)
@@ -714,7 +725,7 @@ class ProviderVisualRuntime:
                     reasoning_effort=reasoning_effort,
                 )
                 capabilities = []
-            agent_options: dict[str, Any] = {"retries": 0} if grounded else {}
+            agent_options: dict[str, Any] = {"retries": 0} if use_grounded else {}
             if usage_token is not None and usage_deps is not None:
                 from app.atlasclaw.agent.model_usage import build_usage_hooks
                 from app.atlasclaw.core.deps import SkillDeps
@@ -738,18 +749,18 @@ class ProviderVisualRuntime:
             if usage_token is not None and usage_deps is not None:
                 from app.atlasclaw.agent.model_usage import usage_action
 
-                action = "provider_bridge_grounded_text" if grounded else "provider_bridge_text"
+                action = "provider_bridge_grounded_text" if use_grounded else "provider_bridge_text"
                 with usage_action(action):
                     call = _run_agent_stream_or_direct(
                         agent, prompt, deps=usage_deps, run_kwargs=run_kwargs,
-                        use_stream=bool(stream and not grounded),
+                        use_stream=bool(stream and not use_grounded),
                     )
                     result = await (call if timeout_seconds is None
                                     else asyncio.wait_for(call, timeout=float(timeout_seconds)))
             else:
                 call = _run_agent_stream_or_direct(
                     agent, prompt, run_kwargs=run_kwargs,
-                    use_stream=bool(stream and not grounded),
+                    use_stream=bool(stream and not use_grounded),
                 )
                 result = await (call if timeout_seconds is None
                                 else asyncio.wait_for(call, timeout=float(timeout_seconds)))
@@ -766,19 +777,13 @@ class ProviderVisualRuntime:
             ) from exc
         except ProviderHttpRuntimeError:
             raise
-        except pydantic_ai_exceptions.UserError as exc:
-            if grounded and "search" in str(exc).lower():
+        except Exception as exc:
+            if use_grounded and _is_web_search_unsupported_error(exc):
                 raise ProviderHttpRuntimeError(
                     "The bound model does not support native web search",
                     status_code=503,
                     code="web_search_unsupported",
                 ) from exc
-            raise ProviderHttpRuntimeError(
-                f"Provider text model operation failed: {type(exc).__name__}",
-                status_code=502,
-                code="text_model_failed",
-            ) from exc
-        except Exception as exc:
             output_token_limit_error = getattr(
                 pydantic_ai_exceptions, "OutputTokenLimitExceeded", None
             )
@@ -788,7 +793,7 @@ class ProviderVisualRuntime:
                     status_code=502,
                     code="text_model_incomplete",
                 ) from exc
-            if grounded:
+            if use_grounded:
                 logger.warning("Provider grounded text model call failed (%s): %s", type(exc).__name__, exc)
             raise ProviderHttpRuntimeError(
                 f"Provider text model operation failed: {type(exc).__name__}",
@@ -798,7 +803,8 @@ class ProviderVisualRuntime:
         finally:
             if semaphore is not None:
                 semaphore.release()
-        if grounded and not _web_search_completed(vendor, result.response):
+        search_completed = _web_search_completed(vendor, result.response) if use_grounded else False
+        if use_grounded and require_web_search and not search_completed:
             raise ProviderHttpRuntimeError(
                 "The model returned no completed web search",
                 status_code=502,
@@ -809,7 +815,11 @@ class ProviderVisualRuntime:
             raise ProviderHttpRuntimeError(
                 "Provider text model returned empty output", status_code=502, code="text_model_empty"
             )
-        return GroundedTextResult(output=output, model=str(getattr(model, "model_name", "") or ""))
+        return GroundedTextResult(
+            output=output,
+            model=str(getattr(model, "model_name", "") or ""),
+            grounded=search_completed,
+        )
 
     async def run_text(
         self,
@@ -842,29 +852,68 @@ class ProviderVisualRuntime:
         timeout_seconds: float | None = None,
         skill_id: str = "",
         request_limit: int = 1,
+        require_web_search: bool = True,
     ) -> "GroundedTextResult":
-        """Run one provider text task with live web search verified by Core."""
-        return await self._run_text_stage(
+        """Run one provider text task with native web search (strict or best-effort)."""
+        stage = dict(
             prompt=prompt,
             system_prompt=system_prompt,
             timeout_seconds=timeout_seconds,
             skill_id=skill_id,
-            grounded=True,
             request_limit=request_limit,
         )
+        try:
+            return await self._run_text_stage(**stage, grounded=True, require_web_search=require_web_search)
+        except ProviderHttpRuntimeError as exc:
+            if require_web_search or exc.code != "web_search_unsupported":
+                raise
+            logger.info("Provider grounded text falling back to ungrounded call (%s)", exc.code)
+            return await self._run_text_stage(**stage, grounded=False, require_web_search=False)
 
 
 @dataclass(frozen=True)
 class GroundedTextResult:
-    """Text produced by a model call whose live web search Core verified."""
+    """Text produced by a provider text call, with optional Core-verified live web search."""
 
     output: str
     model: str = ""
+    grounded: bool = False
 
 
 _DEEPSEEK_SEARCH_TOOL = {"type": "deepseek_web_search"}
 _OPENROUTER_WEB_PLUGIN = {"id": "web", "engine": "exa", "max_results": 5}
 _DEFAULT_GROUNDED_TIMEOUT_SECONDS = 600.0
+_WEB_SEARCH_UNSUPPORTED_TOKENS = ("search", "plugin", "tool", "builtin")
+
+
+def _supports_native_web_search(vendor: str, model: Any) -> bool:
+    """Return whether the bound model/vendor declares native web search support."""
+    if vendor in {"openrouter", "deepseek"}:
+        return True
+    profile = getattr(model, "profile", None)
+    supported = (
+        profile.get("supported_native_tools")
+        if isinstance(profile, dict)
+        else getattr(profile, "supported_native_tools", None)
+    )
+    if supported is None:
+        return True
+    from pydantic_ai import WebSearchTool
+
+    return WebSearchTool in supported
+
+
+def _is_web_search_unsupported_error(exc: BaseException) -> bool:
+    """Return whether a grounded call failed because the model/endpoint lacks web search."""
+    if isinstance(exc, pydantic_ai_exceptions.UserError):
+        return "search" in str(exc).lower()
+    if (
+        isinstance(exc, pydantic_ai_exceptions.ModelHTTPError)
+        and not isinstance(exc, pydantic_ai_exceptions.ModelContextWindowExceededError)
+        and exc.status_code in {400, 422}
+    ):
+        return any(token in str(exc).lower() for token in _WEB_SEARCH_UNSUPPORTED_TOKENS)
+    return False
 
 
 def _grounded_search_model(vendor: str, model: Any) -> Any:
@@ -1339,8 +1388,9 @@ class ProviderHttpContext:
         timeout_seconds: float | None = None,
         skill_id: str = "",
         request_limit: int = 1,
+        require_web_search: bool = True,
     ) -> GroundedTextResult:
-        """Delegate one provider text task that requires a verified live web search."""
+        """Delegate one provider text task with strict or optional live web search."""
         if self.visual_runtime is None:
             raise ProviderHttpRuntimeError(
                 "A configured Agent model is required for this provider operation",
@@ -1353,6 +1403,7 @@ class ProviderHttpContext:
             timeout_seconds=timeout_seconds,
             skill_id=skill_id,
             request_limit=request_limit,
+            require_web_search=require_web_search,
         )
 
 

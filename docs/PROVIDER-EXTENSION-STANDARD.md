@@ -548,18 +548,22 @@ result = await context.run_grounded_text(
     timeout_seconds=540,
     request_limit=1,          # maximum model requests for this call
     skill_id="",              # optional, same rules as run_text
+    require_web_search=True,  # set False for best-effort search with ungrounded fallback
 )
 result.output                 # text
 result.model                  # model name
+result.grounded               # True when Core verified a completed live web search
 ```
 
 Core uses the same binding resolution as `run_text`, enables the native web
-search of the bound model vendor, and verifies from the model response that a
-search completed. It raises `ProviderHttpRuntimeError` with code
-`web_search_unsupported` when the bound model has no native web search and
-`web_search_not_completed` when the response carries no completed search, so a
-provider never receives an answer produced only from model memory. Vendor
-specific search settings stay in Core.
+search of the bound model vendor, and verifies from the model response whether a
+search completed. When `require_web_search=True` (the default), it raises
+`ProviderHttpRuntimeError` with code `web_search_unsupported` when the bound
+model has no native web search and `web_search_not_completed` when the response
+carries no completed search. When `require_web_search=False`, Core attempts
+native web search when supported and falls back to an ungrounded text call
+without raising those errors (`result.grounded=False`). Vendor-specific search
+settings stay in Core.
 
 ### 6.3 Limits and lifecycle
 
