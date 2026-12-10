@@ -425,20 +425,36 @@ class RunnerToolGateModelMixin:
         attachment_planning: bool = False,
     ) -> str:
         """Build the toolless main-model planning contract for one turn."""
-        capabilities: list[dict[str, str]] = []
+        capabilities: list[dict[str, Any]] = []
         for entry in capability_index[:96]:
             if not isinstance(entry, dict):
                 continue
             capability_id = str(entry.get("capability_id", "") or "").strip()
             if not capability_id:
                 continue
-            capabilities.append(
-                {
-                    "id": capability_id,
-                    "name": str(entry.get("name", "") or "").strip(),
-                    "description": str(entry.get("description", "") or "").strip()[:280],
-                }
-            )
+            serialized_entry: dict[str, Any] = {
+                "id": capability_id,
+                "name": str(entry.get("name", "") or "").strip(),
+                "description": str(entry.get("description", "") or "").strip()[:280],
+            }
+            provider_type = str(entry.get("provider_type", "") or "").strip()
+            if provider_type:
+                serialized_entry["provider_type"] = provider_type
+            use_when = [
+                str(item or "").strip()[:160]
+                for item in (entry.get("use_when") or [])
+                if str(item or "").strip()
+            ][:3]
+            if use_when:
+                serialized_entry["use_when"] = use_when
+            avoid_when = [
+                str(item or "").strip()[:160]
+                for item in (entry.get("avoid_when") or [])
+                if str(item or "").strip()
+            ][:3]
+            if avoid_when:
+                serialized_entry["avoid_when"] = avoid_when
+            capabilities.append(serialized_entry)
         active_context = str(active_capability_context or "").strip() or "- none"
         skill_text = str(active_skill_instructions or "").strip() or "- none"
         workflow_text = serialize_untrusted_prompt_data(active_workflow_context or {})
@@ -458,9 +474,16 @@ class RunnerToolGateModelMixin:
             "operation. Determine the next immediate step from the active skill instructions: use respond "
             "only when another user input or confirmation is required; use use_tools in the same turn when "
             "the supplied value completes the inputs for the next runtime operation.\n"
-            "- A request to read, query, verify, or change current external or private-system state is not "
-            "ordinary. Use start_new with use_tools and the matching authorized capability unless it truly "
-            "continues the active workflow.\n"
+            "- A request to read, query, verify, or change current external or private-system state must use "
+            "start_new with use_tools when AUTHORIZED_CAPABILITIES contains a capability that directly "
+            "operates on that target external or private system (unless it truly continues the active workflow).\n"
+            "- If the request depends on an external provider, remote platform, or private system that has NO "
+            "matching operational capability in AUTHORIZED_CAPABILITIES, use ordinary with respond and empty "
+            "target_capability_ids so the assistant can explain without tools that the required capability is "
+            "unavailable. Never substitute an unrelated provider, authoring/scaffolding skill, skill-discovery "
+            "helper, or local file/document skill as a fallback for an unavailable external system.\n"
+            "- Respect each capability's avoid_when constraints; do not select a capability whose avoid_when "
+            "matches the user's intent.\n"
             "- Use use_tools only when the current reply must execute a runtime lookup, validation, submission, "
             "update, verification, or other operation.\n"
             "- For start_new, target_capability_ids must contain only IDs in AUTHORIZED_CAPABILITIES.\n"

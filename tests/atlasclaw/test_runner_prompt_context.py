@@ -2106,3 +2106,45 @@ def test_prompt_builder_omits_server_runtime_section(tmp_path) -> None:
         prompt = builder.build(mode_override=mode)
         assert "## Runtime" not in prompt and "\nOS:" not in prompt
     assert "runtime" not in {s["id"] for s in builder._get_section_breakdown()}
+
+
+def test_collect_capability_index_snapshot_preserves_explicit_visibility_and_boundaries() -> None:
+    deps = SimpleNamespace(
+        extra={
+            "tools_snapshot_authoritative": True,
+            "tools_snapshot": [],
+            "md_skills_snapshot": [
+                {
+                    "name": "create-provider",
+                    "qualified_name": "create-provider",
+                    "description": "Scaffold new AtlasClaw provider packages.",
+                    "file_path": "/skills/create-atlasclaw-provider/SKILL.md",
+                    "metadata": {
+                        "routing_visibility": "explicit",
+                        "use_when": ["Developer scaffolds a new provider package"],
+                        "avoid_when": ["User asks to operate an unavailable external provider"],
+                    },
+                    "body": "DO NOT EXPOSE",
+                }
+            ],
+            "skills_snapshot": [],
+        }
+    )
+
+    snapshot = collect_capability_index_snapshot(agent=SimpleNamespace(tools=[]), deps=deps)
+
+    assert len(snapshot) == 1
+    assert snapshot[0]["capability_id"] == "skill:create-provider"
+    assert snapshot[0]["routing_visibility"] == "explicit"
+    assert snapshot[0]["use_when"] == ["Developer scaffolds a new provider package"]
+    assert snapshot[0]["avoid_when"] == ["User asks to operate an unavailable external provider"]
+    assert "body" not in snapshot[0]
+
+
+def test_no_tools_prompt_policy_guides_explicit_unavailable_provider_phrasing() -> None:
+    prompt = prompt_sections.build_tool_policy(
+        {"mode": "llm_first", "preferred_tools": []}
+    )
+
+    assert "no available provider, skill, or tool is configured or authorized" in prompt
+    assert "当前没有可用的对应 provider、skill 或 tool" in prompt
