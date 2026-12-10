@@ -6,6 +6,7 @@ import inspect
 from types import SimpleNamespace
 
 import pytest
+from pydantic_ai import exceptions as pydantic_ai_exceptions
 from pydantic_ai.messages import ModelResponse, NativeToolReturnPart, TextPart
 from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.models.openai import OpenAIChatModel
@@ -22,6 +23,7 @@ from app.atlasclaw.core.provider_http_runtime import (
     ProviderVisualRuntime,
     _grounded_search_model,
     _grounded_search_options,
+    _supports_native_web_search,
     _web_search_completed,
 )
 
@@ -48,7 +50,7 @@ async def test_grounded_search_enables_and_verifies_vendor_evidence():
         )
 
     result = await _runtime(FunctionModel(ok_deepseek), "deepseek").run_grounded_text(prompt="q", system_prompt="s")
-    assert result.output == "{}"
+    assert result.output == "{}" and result.grounded is True
     assert seen["settings"]["extra_body"]["tools"] == [{"type": "other"}, {"type": "deepseek_web_search"}]
 
     def no_search(messages, info):
@@ -58,6 +60,57 @@ async def test_grounded_search_enables_and_verifies_vendor_evidence():
     with pytest.raises(ProviderHttpRuntimeError) as err:
         await _runtime(FunctionModel(no_search), "openai").run_grounded_text(prompt="q", system_prompt="s")
     assert err.value.code == "web_search_not_completed" and seen["native_tools"] == ["WebSearchTool"]
+
+
+@pytest.mark.asyncio
+async def test_grounded_search_optional_falls_back_without_error():
+    calls = []
+
+    def no_search(messages, info):
+        calls.append([type(t).__name__ for t in info.model_request_parameters.native_tools])
+        return ModelResponse(parts=[TextPart('{"ok": true}')])
+
+    res = await _runtime(FunctionModel(no_search), "openai").run_grounded_text(
+        prompt="q", system_prompt="s", require_web_search=False,
+    )
+    assert res.output == '{"ok": true}' and res.grounded is False and calls == [["WebSearchTool"]]
+
+    def unsupported_native(messages, info):
+        tools = [type(t).__name__ for t in info.model_request_parameters.native_tools]
+        calls.append(tools)
+        if tools:
+            raise pydantic_ai_exceptions.UserError("WebSearchTool is not supported with OpenAIChatModel")
+        return ModelResponse(parts=[TextPart('{"fallback": "user_error"}')])
+
+    with pytest.raises(ProviderHttpRuntimeError) as strict_err:
+        await _runtime(FunctionModel(unsupported_native), "openai").run_grounded_text(prompt="q", system_prompt="s")
+    assert strict_err.value.code == "web_search_unsupported"
+
+    calls.clear()
+    fallback = await _runtime(FunctionModel(unsupported_native), "openai").run_grounded_text(
+        prompt="q", system_prompt="s", require_web_search=False,
+    )
+    assert fallback.output == '{"fallback": "user_error"}' and fallback.grounded is False and calls == [["WebSearchTool"], []]
+
+    def unsupported_http(messages, info):
+        tools = (info.model_settings or {}).get("extra_body", {}).get("tools", [])
+        if any(isinstance(t, dict) and t.get("type") == "deepseek_web_search" for t in tools):
+            raise pydantic_ai_exceptions.ModelHTTPError(
+                status_code=400, model_name="deepseek-chat", body="unknown tool type: deepseek_web_search",
+            )
+        return ModelResponse(parts=[TextPart('{"fallback": "http_400"}')])
+
+    http_fallback = await _runtime(FunctionModel(unsupported_http), "deepseek").run_grounded_text(
+        prompt="q", system_prompt="s", require_web_search=False,
+    )
+    assert http_fallback.output == '{"fallback": "http_400"}' and http_fallback.grounded is False
+
+    chat = OpenAIChatModel("gpt-4o", provider=OpenAIProvider(api_key="k"))
+    assert not _supports_native_web_search("openai", chat)
+    assert _supports_native_web_search("openrouter", chat)
+    with pytest.raises(ProviderHttpRuntimeError) as precheck_err:
+        await _runtime(chat, "openai").run_grounded_text(prompt="q", system_prompt="s", require_web_search=True)
+    assert precheck_err.value.code == "web_search_unsupported"
 
 
 def test_native_and_openrouter_search_evidence_and_options():
