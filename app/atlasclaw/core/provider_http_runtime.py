@@ -264,6 +264,73 @@ class ProviderVisualRuntime:
             if semaphore is not None:
                 semaphore.release()
 
+    async def _resolve_binding(
+        self,
+        *,
+        skill_id: str,
+        required_capabilities: dict[str, Any],
+    ) -> tuple[Any, str]:
+        """Validate actor/skill context and resolve the committed binding selection."""
+        from app.atlasclaw.core.model_bindings import BindingTarget
+
+        authz = await self._refresh_current_authorization_context()
+        if authz is None:
+            raise ProviderHttpRuntimeError(
+                "Authenticated Provider context is required for model routing",
+                status_code=403,
+                code="provider_model_authz_required",
+            )
+        canonical_skill = self._canonical_provider_skill(skill_id, authz=authz) if skill_id else ""
+        authz_user_id = str(getattr(getattr(authz, "user", None), "user_id", "") or "")
+        if self._user_id and authz_user_id != self._user_id:
+            raise ProviderHttpRuntimeError(
+                "Provider model user context is invalid",
+                status_code=403,
+                code="provider_model_authz_mismatch",
+            )
+        target = (
+            BindingTarget(
+                kind="provider_skill",
+                provider_type=self._provider_type,
+                instance_name=self._provider_instance,
+                skill_id=canonical_skill,
+            )
+            if canonical_skill
+            else BindingTarget(
+                kind="provider",
+                provider_type=self._provider_type,
+                instance_name=self._provider_instance,
+            )
+        )
+        selection = await self._binding_resolver.resolve(
+            target,
+            authz=authz,
+            required_capabilities=required_capabilities,
+            admission=self._admission,
+        )
+        return selection, authz_user_id
+
+    async def check_model_binding(
+        self,
+        *,
+        skill_id: str = "",
+        required_capabilities: dict[str, Any] | None = None,
+    ) -> bool:
+        """Verify an authorized matching model exists without instantiating an Agent."""
+        if self._binding_resolver is None:
+            return self._model is not None
+        selection, _authz_user_id = await self._resolve_binding(
+            skill_id=skill_id,
+            required_capabilities=dict(required_capabilities or {}),
+        )
+        if getattr(selection, "token", None) is None:
+            raise ProviderHttpRuntimeError(
+                "A configured Provider model is required for this operation",
+                status_code=503,
+                code="provider_model_unavailable",
+            )
+        return True
+
     async def _refresh_current_authorization_context(self) -> Any:
         """Reload committed grants before each bridge call when a DB is available."""
         authz = self._authz
@@ -353,42 +420,11 @@ class ProviderVisualRuntime:
                 return None, None, None, None, None
             return self._model, self._model_settings, None, None, None
 
-        from app.atlasclaw.core.model_bindings import BindingTarget, ProviderAdmission
+        from app.atlasclaw.core.model_bindings import ProviderAdmission
 
-        authz = await self._refresh_current_authorization_context()
-        if authz is None:
-            raise ProviderHttpRuntimeError(
-                "Authenticated Provider context is required for model routing",
-                status_code=403,
-                code="provider_model_authz_required",
-            )
-        canonical_skill = self._canonical_provider_skill(skill_id, authz=authz) if skill_id else ""
-        authz_user_id = str(getattr(getattr(authz, "user", None), "user_id", "") or "")
-        if self._user_id and authz_user_id != self._user_id:
-            raise ProviderHttpRuntimeError(
-                "Provider model user context is invalid",
-                status_code=403,
-                code="provider_model_authz_mismatch",
-            )
-        target = (
-            BindingTarget(
-                kind="provider_skill",
-                provider_type=self._provider_type,
-                instance_name=self._provider_instance,
-                skill_id=canonical_skill,
-            )
-            if canonical_skill
-            else BindingTarget(
-                kind="provider",
-                provider_type=self._provider_type,
-                instance_name=self._provider_instance,
-            )
-        )
-        selection = await self._binding_resolver.resolve(
-            target,
-            authz=authz,
+        selection, authz_user_id = await self._resolve_binding(
+            skill_id=skill_id,
             required_capabilities=required_capabilities,
-            admission=self._admission,
         )
         token = getattr(selection, "token", None)
         runner = self._agent_runner
@@ -1294,6 +1330,20 @@ class ProviderHttpContext:
         if reasoning_effort is not None:
             kwargs["reasoning_effort"] = reasoning_effort
         return await self.visual_runtime.visual_cache_identity(**kwargs)
+
+    async def check_model_binding(
+        self,
+        *,
+        skill_id: str = "",
+        required_capabilities: dict[str, Any] | None = None,
+    ) -> bool:
+        """Check committed policy resolution without constructing a runtime Agent."""
+        if self.visual_runtime is None:
+            return False
+        return await self.visual_runtime.check_model_binding(
+            skill_id=skill_id,
+            required_capabilities=required_capabilities,
+        )
 
     async def run_visual(
         self,
