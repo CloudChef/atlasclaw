@@ -166,3 +166,125 @@ async def test_deepseek_preserves_thinking_toggle_in_sdk_request(stream, thinkin
     assert captured[0]["thinking"] == {"type": "enabled" if thinking else "disabled"}
     assert captured[0]["custom"] == "preserved"
     assert captured[0]["stream"] is stream
+
+
+def _sse_payload(chunks: list[dict]) -> bytes:
+    import json
+
+    return "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks).encode("utf-8") + b"data: [DONE]\n\n"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("continuous_flag", [False, True])
+async def test_compat_openai_stream_deduplicates_cumulative_chunk_usage(continuous_flag: bool) -> None:
+    import json
+    import httpx2
+    from pydantic_ai import Agent
+    from pydantic_ai.models.openai import OpenAIChatModelSettings
+    from app.atlasclaw.models.openai_chat_compat import CompatOpenAIChatModel
+
+    chunks = [
+        {
+            "id": "chatcmpl-cum",
+            "object": "chat.completion.chunk",
+            "created": 1700000000,
+            "model": "kimi-k3.1-pro",
+            "choices": [{"index": 0, "delta": {"role": "assistant", "content": part}, "finish_reason": None}],
+            "usage": {
+                "prompt_tokens": 49038,
+                "completion_tokens": comp,
+                "total_tokens": 49038 + comp,
+                "prompt_tokens_details": {"cached_tokens": 2048},
+                "completion_tokens_details": {"reasoning_tokens": reas},
+            },
+        }
+        for part, comp, reas in [("O", 10, 8), ("K", 25, 20), ("!", 70, 30)]
+    ]
+    # Include a trailing finish chunk with usage=null to verify totals are never cleared.
+    chunks.append({
+        "id": "chatcmpl-cum",
+        "object": "chat.completion.chunk",
+        "created": 1700000000,
+        "model": "kimi-k3.1-pro",
+        "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+        "usage": None,
+    })
+    seen_bodies: list[dict] = []
+
+    async def respond(request):
+        seen_bodies.append(json.loads(request.content))
+        return httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=_sse_payload(chunks))
+
+    settings = OpenAIChatModelSettings(openai_continuous_usage_stats=True) if continuous_flag else None
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as client:
+        model = CompatOpenAIChatModel("kimi-k3.1-pro", provider=OpenAIProvider(api_key="test-key", http_client=client))
+        async with Agent(model).run_stream("hi", model_settings=settings) as stream:
+            output = await stream.get_output()
+            usage = stream.usage() if callable(stream.usage) else stream.usage
+
+    assert output == "OK!"
+    assert usage.input_tokens == 49038
+    assert usage.output_tokens == 70
+    assert usage.cache_read_tokens == 2048
+    assert usage.details.get("reasoning_tokens") == 30
+    if not continuous_flag:
+        assert "continuous_usage_stats" not in (seen_bodies[0].get("stream_options") or {})
+
+
+@pytest.mark.asyncio
+async def test_compat_openai_stream_preserves_split_usage_and_standard_factories() -> None:
+    import httpx2
+    from pydantic_ai import Agent
+    from app.atlasclaw.models.openai_chat_compat import CompatOpenAIChatModel
+
+    chunks = [
+        {
+            "id": "chatcmpl-split",
+            "object": "chat.completion.chunk",
+            "created": 1700000000,
+            "model": "deepseek-v4.1-flash",
+            "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": None}],
+            "usage": {"prompt_tokens": 120, "completion_tokens": 0, "total_tokens": 120},
+        },
+        {
+            "id": "chatcmpl-split",
+            "object": "chat.completion.chunk",
+            "created": 1700000000,
+            "model": "deepseek-v4.1-flash",
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 0, "completion_tokens": 45, "total_tokens": 45},
+        },
+    ]
+
+    async def respond(_request):
+        return httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=_sse_payload(chunks))
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as client:
+        model = CompatOpenAIChatModel("deepseek-v4.1-flash", provider=OpenAIProvider(api_key="test-key", http_client=client))
+        async with Agent(model).run_stream("hi") as stream:
+            assert await stream.get_output() == "ok"
+            usage = stream.usage() if callable(stream.usage) else stream.usage
+
+    assert usage.input_tokens == 120
+    assert usage.output_tokens == 45
+
+    created = create_pydantic_model(TokenEntry(
+        token_id="db-model:oc-1",
+        provider="opencode",
+        model="kimi-k3.1-pro",
+        base_url="https://opencode.ai/zen/go/v1",
+        api_key="test-key",
+        api_type="openai",
+    ))
+    try:
+        assert isinstance(created, CompatOpenAIChatModel)
+    finally:
+        await created.client.close()
+
+    registry = ProviderRegistry()
+    registry.register("opencode", ProviderConfig(base_url="https://opencode.ai/zen/go/v1", api_key="test-key", api_type="openai"))
+    built = ModelFactory(registry).create_model("opencode/kimi-k3.1-pro")
+    try:
+        assert isinstance(built, CompatOpenAIChatModel)
+    finally:
+        await built.client.close()

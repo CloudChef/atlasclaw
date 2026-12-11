@@ -209,6 +209,7 @@ class ProviderVisualRuntime:
         self._model = getattr(agent, "model", None)
         self._model_settings = getattr(agent, "model_settings", None)
         self.model_name = str(getattr(self._model, "model_name", "") or "").strip()
+        self._visual_identity_inflight: dict[tuple[str, str], asyncio.Task[str]] = {}
 
     @property
     def available(self) -> bool:
@@ -227,42 +228,75 @@ class ProviderVisualRuntime:
     ) -> str:
         """Resolve the currently authorized visual model identity without making a request.
 
-        The returned value is an opaque digest. Missing credential fingerprints or
-        incomplete actor/provider context disable reuse by returning an empty string.
+        Coalesces simultaneous in-flight lookups for the same ``(skill_id, reasoning_effort)``
+        while leaving sequential calls fresh so credential rotation, settings edits, and
+        authorization revocations take effect immediately. Does not acquire an invocation
+        concurrency slot.
         """
-        model, settings, semaphore, token, _usage_deps = await self._acquire_model(
-            skill_id=skill_id, required_capabilities={"vision": True}
+        cache_key = (
+            str(skill_id or "").strip().lower(),
+            str(reasoning_effort or "").strip().lower(),
         )
-        try:
-            if model is None or token is None:
-                return ""
-            fingerprint = str(getattr(token, "credential_fingerprint", "") or "")
-            actor_id = str(
-                getattr(getattr(_usage_deps, "user_info", None), "user_id", "") or self._user_id
+        task = self._visual_identity_inflight.get(cache_key)
+        if task is None or task.done():
+            current_task: asyncio.Task[str] | None = None
+
+            async def _resolve() -> str:
+                try:
+                    return await self._compute_visual_cache_identity(
+                        skill_id=skill_id,
+                        reasoning_effort=reasoning_effort,
+                    )
+                finally:
+                    if current_task is not None and self._visual_identity_inflight.get(cache_key) is current_task:
+                        self._visual_identity_inflight.pop(cache_key, None)
+
+            current_task = asyncio.create_task(_resolve())
+            current_task.add_done_callback(
+                lambda done: done.exception() if not done.cancelled() else None
             )
-            if not fingerprint or not actor_id or not self._provider_type or not self._provider_instance:
-                return ""
-            vendor = str(getattr(token, "provider", "") or getattr(model, "system", "") or "").strip().lower()
-            base_url = str(getattr(token, "base_url", "") or "").strip()
-            effective_settings = _apply_reasoning_effort(
-                _effective_visual_settings(settings),
-                vendor=vendor,
-                base_url=base_url,
-                reasoning_effort=reasoning_effort,
-            )
-            return _visual_cache_digest(
-                actor_id=actor_id,
-                provider_type=self._provider_type,
-                provider_instance=self._provider_instance,
-                skill_id=str(skill_id or "").strip().lower(),
-                credential_fingerprint=fingerprint,
-                model_name=str(getattr(token, "model", "") or self.model_name),
-                capabilities=getattr(token, "capabilities", {}),
-                model_settings=effective_settings,
-            )
-        finally:
-            if semaphore is not None:
-                semaphore.release()
+            self._visual_identity_inflight[cache_key] = current_task
+            task = current_task
+        return await asyncio.shield(task)
+
+    async def _compute_visual_cache_identity(
+        self,
+        *,
+        skill_id: str = "",
+        reasoning_effort: str | None = None,
+    ) -> str:
+        """Compute the opaque cache digest without taking an invocation concurrency slot."""
+        model, settings, _semaphore, token, _usage_deps = await self._acquire_model(
+            skill_id=skill_id,
+            required_capabilities={"vision": True},
+            acquire_slot=False,
+        )
+        if model is None or token is None:
+            return ""
+        fingerprint = str(getattr(token, "credential_fingerprint", "") or "")
+        actor_id = str(
+            getattr(getattr(_usage_deps, "user_info", None), "user_id", "") or self._user_id
+        )
+        if not fingerprint or not actor_id or not self._provider_type or not self._provider_instance:
+            return ""
+        vendor = str(getattr(token, "provider", "") or getattr(model, "system", "") or "").strip().lower()
+        base_url = str(getattr(token, "base_url", "") or "").strip()
+        effective_settings = _apply_reasoning_effort(
+            _effective_visual_settings(settings),
+            vendor=vendor,
+            base_url=base_url,
+            reasoning_effort=reasoning_effort,
+        )
+        return _visual_cache_digest(
+            actor_id=actor_id,
+            provider_type=self._provider_type,
+            provider_instance=self._provider_instance,
+            skill_id=str(skill_id or "").strip().lower(),
+            credential_fingerprint=fingerprint,
+            model_name=str(getattr(token, "model", "") or self.model_name),
+            capabilities=getattr(token, "capabilities", {}),
+            model_settings=effective_settings,
+        )
 
     async def _resolve_binding(
         self,
@@ -413,8 +447,9 @@ class ProviderVisualRuntime:
         *,
         skill_id: str,
         required_capabilities: dict[str, Any],
+        acquire_slot: bool = True,
     ) -> tuple[Any, Any, Any, Any, Any]:
-        """Resolve a trusted binding, acquire its slot, and return call-local metering data."""
+        """Resolve a trusted binding, optionally acquire its slot, and return call-local metadata."""
         if self._binding_resolver is None:
             if self._model is None:
                 return None, None, None, None, None
@@ -439,7 +474,7 @@ class ProviderVisualRuntime:
         instance = await pool.get_or_create(
             str(getattr(runner, "agent_id", "main") or "main"), token, factory
         )
-        semaphore = getattr(instance, "concurrency_sem", None)
+        semaphore = getattr(instance, "concurrency_sem", None) if acquire_slot else None
         if semaphore is not None:
             await semaphore.acquire()
         selected_agent = getattr(instance, "agent", None)

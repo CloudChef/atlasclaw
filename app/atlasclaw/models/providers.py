@@ -365,11 +365,11 @@ create PydanticAI Model instance
         provider_name: str = "",
     ) -> Any:
         """Create an OpenAI chat model instance."""
-        from pydantic_ai.models.openai import OpenAIChatModel
         from pydantic_ai.profiles.openai import OpenAIModelProfile
         from pydantic_ai.providers.openai import OpenAIProvider
 
         from app.atlasclaw.models.openai_chat_compat import (
+            CompatOpenAIChatModel,
             DeepSeekOpenAIChatModel,
             QwenVllmOpenAIChatModel,
             requires_single_leading_system_message,
@@ -408,7 +408,7 @@ create PydanticAI Model instance
         ):
             model_class = QwenVllmOpenAIChatModel
         else:
-            model_class = OpenAIChatModel
+            model_class = CompatOpenAIChatModel
         return model_class(model_id, **model_kwargs)
 
     def _create_anthropic_model(self, model_id: str, config: ProviderConfig) -> Any:
