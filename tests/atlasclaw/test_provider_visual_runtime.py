@@ -856,3 +856,100 @@ async def test_run_text_stream_mode_uses_run_stream_for_real_agent(monkeypatch: 
     result = await runtime.run_text(prompt="hello", system_prompt="sys", stream=True)
     assert result == "streamed-ok"
     assert _FakeRealAgent.stream_calls == ["hello"]
+
+
+@pytest.mark.asyncio
+async def test_visual_cache_identity_coalesces_inflight_and_skips_slot_acquisition() -> None:
+    from types import SimpleNamespace
+    from app.atlasclaw.auth.models import UserInfo
+    from app.atlasclaw.core.token_pool import TokenEntry
+
+    token = TokenEntry(
+        token_id="db-model:vis-1",
+        provider="opencode",
+        model="kimi-k3.1-pro",
+        api_key="secret-a",
+        base_url="https://opencode.ai/zen/go/v1",
+        api_type="openai",
+        capabilities={"vision": True},
+    )
+    resolve_calls = 0
+    release_gate = asyncio.Event()
+    entered = asyncio.Event()
+
+    class _TrackingSemaphore:
+        def __init__(self) -> None:
+            self.acquire_count = 0
+
+        async def acquire(self) -> bool:
+            self.acquire_count += 1
+            return True
+
+        def release(self) -> None:
+            pass
+
+    slot = _TrackingSemaphore()
+
+    class _Resolver:
+        async def resolve(self, target, *, authz=None, required_capabilities=None, admission=None):
+            nonlocal resolve_calls
+            resolve_calls += 1
+            entered.set()
+            await release_gate.wait()
+            return SimpleNamespace(token=token)
+
+    class _Pool:
+        async def get_or_create(self, agent_id, tok, factory):
+            return SimpleNamespace(
+                agent=SimpleNamespace(model=object(), model_settings={"temperature": 0.7}),
+                concurrency_sem=slot,
+            )
+
+    runtime = ProviderVisualRuntime(
+        SimpleNamespace(
+            agent=SimpleNamespace(model=object(), model_settings={}),
+            agent_id="main",
+            agent_pool=_Pool(),
+            agent_factory=lambda *_args: None,
+        ),
+        binding_resolver=_Resolver(),
+        authz=AuthorizationContext(
+            user=UserInfo(user_id="alice"),
+            permissions={
+                "skills": {"allow_all": False, "skill_permissions": []},
+                "providers": {
+                    "allow_all": False,
+                    "provider_permissions": [{
+                        "provider_type": "audit-report", "instance_name": "default", "allowed": True,
+                    }],
+                },
+            },
+        ),
+        provider_type="audit-report",
+        provider_instance="default",
+        user_id="alice",
+        skill_registry=SimpleNamespace(md_snapshot=lambda: [{
+            "name": "audit-report", "qualified_name": "audit-report:audit-report",
+            "provider": "audit-report", "metadata": {"provider_type": "audit-report"},
+        }]),
+    )
+
+    t1 = asyncio.create_task(runtime.visual_cache_identity(skill_id="audit-report:audit-report", reasoning_effort="low"))
+    t2 = asyncio.create_task(runtime.visual_cache_identity(skill_id="audit-report:audit-report", reasoning_effort="low"))
+    t3 = asyncio.create_task(runtime.visual_cache_identity(skill_id="audit-report:audit-report", reasoning_effort="low"))
+    await asyncio.wait_for(entered.wait(), timeout=2.0)
+    t1.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await t1
+    release_gate.set()
+    id2, id3 = await asyncio.gather(t2, t3)
+
+    assert id2 and id2 == id3
+    assert resolve_calls == 1
+    assert slot.acquire_count == 0
+
+    token.api_key = "secret-b"
+    id4 = await runtime.visual_cache_identity(skill_id="audit-report:audit-report", reasoning_effort="low")
+    assert id4 and id4 != id2
+    assert resolve_calls == 2
+    assert slot.acquire_count == 0

@@ -132,11 +132,11 @@ def create_pydantic_model(token: TokenEntry):
         )
         return AnthropicModel(token.model, provider=provider)
 
-    from pydantic_ai.models.openai import OpenAIChatModel
     from pydantic_ai.profiles.openai import OpenAIModelProfile
     from pydantic_ai.providers.openai import OpenAIProvider
 
     from app.atlasclaw.models.openai_chat_compat import (
+        CompatOpenAIChatModel,
         DeepSeekOpenAIChatModel,
         QwenVllmOpenAIChatModel,
         requires_single_leading_system_message,
@@ -163,7 +163,7 @@ def create_pydantic_model(token: TokenEntry):
     ):
         model_class = QwenVllmOpenAIChatModel
     else:
-        model_class = OpenAIChatModel
+        model_class = CompatOpenAIChatModel
     return model_class(token.model, provider=provider, profile=profile)
 
 
