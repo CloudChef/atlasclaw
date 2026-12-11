@@ -166,3 +166,44 @@ def test_binary_route_requires_response() -> None:
             status_code=200,
             response_mode="binary",
         )
+
+
+@pytest.mark.asyncio
+async def test_check_model_binding_skips_agent_pool_instantiation() -> None:
+    from types import SimpleNamespace
+    from app.atlasclaw.core.provider_http_runtime import ProviderHttpContext, ProviderVisualRuntime
+
+    class ExplodingPool:
+        async def get_or_create(self, *args, **kwargs):
+            raise AssertionError("check_model_binding must not construct a runtime Agent")
+
+    resolved: list[dict] = []
+
+    class FakeResolver:
+        async def resolve(self, target, *, authz=None, required_capabilities=None, admission=None):
+            resolved.append({"target": target.kind, "caps": dict(required_capabilities or {})})
+            return SimpleNamespace(token=SimpleNamespace(token_id="vision-tok"))
+
+    runner = SimpleNamespace(agent=None, agent_pool=ExplodingPool(), agent_factory=lambda *a: None)
+    authz = SimpleNamespace(user=SimpleNamespace(user_id="alice"))
+    runtime = ProviderVisualRuntime(
+        runner,
+        binding_resolver=FakeResolver(),
+        authz=authz,
+        provider_type="audit-report",
+        provider_instance="default",
+        user_id="alice",
+    )
+    ctx = ProviderHttpContext(
+        provider_type="audit-report",
+        provider_instance="default",
+        provider_config={},
+        path_params={},
+        user_id="alice",
+        tenant_id="default",
+        is_admin=False,
+        visual_runtime=runtime,
+    )
+    assert await ctx.check_model_binding(required_capabilities={"vision": True}) is True
+    assert resolved == [{"target": "provider", "caps": {"vision": True}}]
+
