@@ -309,6 +309,42 @@ test('offers OpenRouter and saves its preset endpoint with a qualified model ID'
   })
 })
 
+test('offers OpenCode and saves its preset endpoint with a model ID', async () => {
+  let saved
+  const originalFetch = global.fetch
+  global.fetch = jest.fn((url, options = {}) => {
+    const target = String(url)
+    if (target.endsWith('/api/providers')) return Promise.resolve(response({
+      opencode: { base_url: 'https://opencode.ai/zen/go/v1', api_type: 'openai', models: [] }
+    }))
+    if (target.endsWith('/api/model-configs') && options.method === 'POST') {
+      saved = JSON.parse(options.body)
+      return Promise.resolve(response({ id: 'new-opencode-model', ...saved }))
+    }
+    return originalFetch(url, options)
+  })
+  await page.mount(root)
+  await flush()
+  root.querySelector('#btnCreateModelInPage').click()
+  const provider = root.querySelector('#modelProvider')
+  expect(provider.querySelector('option[value="opencode"]').textContent).toBe('OpenCode')
+  provider.value = 'opencode'
+  provider.dispatchEvent(new Event('change', { bubbles: true }))
+  expect(root.querySelector('#modelBaseUrl').value).toBe('https://opencode.ai/zen/go/v1')
+  expect(root.querySelector('#modelBaseUrl').readOnly).toBe(true)
+  const model = root.querySelector('#modelModelId')
+  model.value = '__custom__'
+  model.dispatchEvent(new Event('change', { bubbles: true }))
+  root.querySelector('#modelModelIdCustom').value = 'deepseek-v4.1-flash'
+  root.querySelector('#modelApiKey').value = 'test-key'
+  root.querySelector('#btnFormSave').click()
+  await flush()
+  expect(saved).toMatchObject({
+    provider: 'opencode', model_id: 'deepseek-v4.1-flash',
+    base_url: 'https://opencode.ai/zen/go/v1', api_type: 'openai', api_key: 'test-key'
+  })
+})
+
 test('resets noncustom endpoints from provider presets and only exposes a URL editor for Custom', async () => {
   const config = {
     id: 'config-1', name: 'legacy-name', display_name: 'Legacy Display Name',

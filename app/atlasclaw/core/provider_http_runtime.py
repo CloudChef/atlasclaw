@@ -611,8 +611,14 @@ class ProviderVisualRuntime:
             try:
                 if usage_token is not None and usage_deps is not None:
                     from app.atlasclaw.agent.model_usage import usage_action
+                    from app.atlasclaw.core.trace import bind_trace_context, get_current_trace_context, resolve_trace_context
 
-                    with usage_action("provider_bridge_visual"):
+                    bridge_trace = get_current_trace_context() or resolve_trace_context(
+                        usage_deps.session_key,
+                        run_id=str((usage_deps.extra or {}).get("run_id") or ""),
+                        deps=usage_deps,
+                    )
+                    with bind_trace_context(bridge_trace), usage_action("provider_bridge_visual"):
                         with capture_run_messages() as captured_messages:
                             result = await run_with_optional_timeout(
                                 _run_agent_stream_or_direct(
@@ -786,7 +792,14 @@ class ProviderVisualRuntime:
                 from app.atlasclaw.agent.model_usage import usage_action
 
                 action = "provider_bridge_grounded_text" if use_grounded else "provider_bridge_text"
-                with usage_action(action):
+                from app.atlasclaw.core.trace import bind_trace_context, get_current_trace_context, resolve_trace_context
+
+                bridge_trace = get_current_trace_context() or resolve_trace_context(
+                    usage_deps.session_key,
+                    run_id=str((usage_deps.extra or {}).get("run_id") or ""),
+                    deps=usage_deps,
+                )
+                with bind_trace_context(bridge_trace), usage_action(action):
                     call = _run_agent_stream_or_direct(
                         agent, prompt, deps=usage_deps, run_kwargs=run_kwargs,
                         use_stream=bool(stream and not use_grounded),
@@ -1111,6 +1124,11 @@ def _apply_reasoning_effort(
             extra_body = dict(result.get("extra_body") or {})
             extra_body["thinking"] = {"type": "disabled"}
             result["extra_body"] = extra_body
+    elif vendor in {"opencode", "opencode-go"} or "opencode.ai" in base_url.lower():
+        mapped_effort = "low" if effort in {"none", "minimal"} else ("high" if effort == "medium" else effort)
+        extra_body = dict(result.get("extra_body") or {})
+        extra_body["reasoning_effort"] = mapped_effort
+        result["extra_body"] = extra_body
     elif vendor == "openai":
         result["openai_reasoning_effort"] = "low" if effort in {"none", "minimal"} else effort
     return result

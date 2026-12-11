@@ -381,7 +381,7 @@ create PydanticAI Model instance
         if config.api_key:
             provider_kwargs["api_key"] = config.api_key
 
-        provider_kwargs.setdefault("http_client", create_traced_http_client("openai"))
+        provider_kwargs.setdefault("http_client", create_traced_http_client(provider_name or "openai"))
         provider = OpenAIProvider(**provider_kwargs)
 
         # Check if reasoning mode is enabled via model configuration

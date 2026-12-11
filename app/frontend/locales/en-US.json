@@ -1158,6 +1158,7 @@
     "apiKeyRequired": "API Key is required for this provider",
     "providers": {
       "openai": "OpenAI",
+      "opencode": "OpenCode",
       "openrouter": "OpenRouter",
       "anthropic": "Anthropic",
       "google": "Google Gemini",

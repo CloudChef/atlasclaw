@@ -34,6 +34,11 @@ BUILTIN_PROVIDERS: dict[str, ProviderPreset] = {
         api_type="openai",
         env_key="OPENROUTER_API_KEY",
     ),
+    "opencode": ProviderPreset(
+        base_url="https://opencode.ai/zen/go/v1",
+        api_type="openai",
+        env_key="OPENCODE_API_KEY",
+    ),
     "openai": ProviderPreset(
         base_url="https://api.openai.com/v1",
         api_type="openai",
