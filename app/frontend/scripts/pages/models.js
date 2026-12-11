@@ -45,6 +45,7 @@ const NO_API_KEY_PROVIDERS = ['ollama', 'vllm', 'custom']
 // Provider brand colors and icons
 const PROVIDER_ICONS = {
   openrouter: { color: '#6366f1', label: 'OR', icon: 'openrouter' },
+  opencode: { color: '#111827', label: 'OC', icon: 'opencode' },
   openai: { color: '#10a37f', label: '', icon: 'openai' },
   anthropic: { color: '#d4a574', label: 'A\\', icon: 'anthropic' },
   google: { color: '#4285f4', label: 'G', icon: 'google' },
@@ -257,6 +258,7 @@ const PROVIDER_OPTIONS_HTML = `
   <option value="moonshot" data-i18n="model.providers.moonshot">Moonshot</option>
   <option value="ollama" data-i18n="model.providers.ollama">Ollama</option>
   <option value="openai" data-i18n="model.providers.openai">OpenAI</option>
+  <option value="opencode" data-i18n="model.providers.opencode">OpenCode</option>
   <option value="openrouter" data-i18n="model.providers.openrouter">OpenRouter</option>
   <option value="qwen" data-i18n="model.providers.qwen">Qwen</option>
   <option value="siliconflow" data-i18n="model.providers.siliconflow">SiliconFlow</option>

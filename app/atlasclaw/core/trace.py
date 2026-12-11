@@ -6,9 +6,11 @@
 from __future__ import annotations
 
 import contextvars
+import hashlib
 import json
 import logging
 import re
+import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Iterator, Mapping, Optional
@@ -284,17 +286,47 @@ def build_http_response_log_payload(
     return payload
 
 
+def _is_opencode_request(provider_name: str, host: str) -> bool:
+    """Return whether an outbound model request targets OpenCode Go endpoints."""
+    normalized = str(provider_name or "").strip().lower().replace("_", "-")
+    normalized_host = str(host or "").strip().lower()
+    return (
+        normalized in {"opencode", "opencode-go"}
+        or normalized_host == "opencode.ai"
+        or normalized_host.endswith(".opencode.ai")
+    )
+
+
+def _resolve_opencode_session_header(trace_context: Optional[TraceContext]) -> str:
+    """Derive a stable per-conversation/run routing ID required by OpenCode Go."""
+    seed = ""
+    if trace_context is not None:
+        seed = str(
+            trace_context.session_key
+            or trace_context.thread_id
+            or trace_context.run_id
+            or trace_context.trace_id
+            or ""
+        ).strip()
+    if seed:
+        return "ses_" + hashlib.sha256(seed.encode("utf-8")).hexdigest()[:32]
+    return "ses_" + uuid.uuid4().hex
+
+
 def create_traced_http_client(provider_name: str) -> httpx2.AsyncClient:
     """Create an async HTTP client with request/response trace logging hooks."""
 
     async def _on_request(request: httpx2.Request) -> None:
+        trace_context = get_current_trace_context()
+        if _is_opencode_request(provider_name, request.url.host) and "x-opencode-session" not in request.headers:
+            request.headers["x-opencode-session"] = _resolve_opencode_session_header(trace_context)
         if not logger.isEnabledFor(logging.INFO):
             return
         logger.info(
             "llm_http_request %s",
             build_http_request_log_payload(
                 request,
-                get_current_trace_context(),
+                trace_context,
                 provider_name=provider_name,
             ),
         )
