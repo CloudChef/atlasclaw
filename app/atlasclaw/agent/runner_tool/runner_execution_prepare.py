@@ -113,6 +113,39 @@ def filter_implicit_only_tools(
     return filtered, removed
 
 
+_EXPLICIT_ONLY_ROUTING_VISIBILITIES = {"explicit", "explicit_only"}
+
+
+def filter_implicit_only_capabilities(
+    capability_index: list[dict[str, Any]],
+    *,
+    active_capability_id: str = "",
+) -> list[dict[str, Any]]:
+    """Hide explicit-only capabilities from implicit natural-language turn planning.
+
+    Capabilities marked `routing_visibility: explicit` remain selectable through
+    slash commands and keep their scope when already active in the current workflow,
+    but must not be auto-selected as fallbacks during plain chat turns.
+    """
+    normalized_active = str(active_capability_id or "").strip().casefold()
+    filtered: list[dict[str, Any]] = []
+    for entry in capability_index:
+        if not isinstance(entry, dict):
+            continue
+        capability_id = str(entry.get("capability_id", "") or "").strip()
+        visibility = str(
+            entry.get("routing_visibility", "")
+            or entry.get("planner_visibility", "")
+        ).strip().lower()
+        if (
+            visibility in _EXPLICIT_ONLY_ROUTING_VISIBILITIES
+            and (not normalized_active or capability_id.casefold() != normalized_active)
+        ):
+            continue
+        filtered.append(entry)
+    return filtered
+
+
 def select_execution_prompt_mode(
     *,
     intent_action: str,
@@ -2867,6 +2900,19 @@ class RunnerExecutionPreparePhaseMixin:
                             if stage_continuation and isinstance(deps.extra, dict)
                             else user_message
                         )
+                        effective_active_capability = (
+                            candidate_active_capability_id
+                            if candidate_available and not stage_continuation
+                            else active_capability_context
+                        )
+                        planner_capability_index = (
+                            filter_implicit_only_capabilities(
+                                planning_capability_index,
+                                active_capability_id=effective_active_capability,
+                            )
+                            if selected_capability_scope is None
+                            else planning_capability_index
+                        )
                         conversation_turn_plan = await self._plan_conversation_turn_with_model(
                             agent=coordinator_agent or self.agent,
                             deps=deps,
@@ -2875,15 +2921,11 @@ class RunnerExecutionPreparePhaseMixin:
                             # CONTINUE_ACTIVE.
                             user_message=planner_request,
                             recent_history=message_history,
-                            capability_index=planning_capability_index,
+                            capability_index=planner_capability_index,
                             # An explicit selection narrows the authorized start-new
                             # scope, while active continuations use the strict trace
                             # context assembled above.
-                            active_capability_context=(
-                                candidate_active_capability_id
-                                if candidate_available and not stage_continuation
-                                else active_capability_context
-                            ),
+                            active_capability_context=effective_active_capability,
                             active_skill_instructions=active_skill_instructions,
                             active_workflow_context=strict_active_workflow_context,
                         )
@@ -2985,12 +3027,21 @@ class RunnerExecutionPreparePhaseMixin:
                             # CONTINUE_ACTIVE establishes that this new user turn belongs
                             # to the saved task. Ask the coordinator once more to select
                             # the next concrete Skill, with the saved results now active.
+                            stage_planner_index = (
+                                filter_implicit_only_capabilities(
+                                    planning_capability_index,
+                                    active_capability_id=candidate_active_capability_id
+                                    or active_capability_context,
+                                )
+                                if selected_capability_scope is None
+                                else planning_capability_index
+                            )
                             conversation_turn_plan = await self._plan_conversation_turn_with_model(
                                 agent=coordinator_agent or self.agent,
                                 deps=deps,
                                 user_message=str(adopted_state.get("original_request") or user_message),
                                 recent_history=message_history,
-                                capability_index=planning_capability_index,
+                                capability_index=stage_planner_index,
                                 stage_continuation=True,
                             )
                             if conversation_turn_plan is None:
@@ -3141,9 +3192,17 @@ class RunnerExecutionPreparePhaseMixin:
                                 is ConversationTurnAction.USE_TOOLS
                                 else CapabilitySelectorOutcome.AUTHORIZED_CONTEXT.value
                             )
+                        planner_validation_index = (
+                            filter_implicit_only_capabilities(
+                                planning_capability_index,
+                                active_capability_id=active_capability_context,
+                            )
+                            if selected_capability_scope is None
+                            else planning_capability_index
+                        )
                         capability_selector_intent_plan = self._coerce_capability_selector_payload(
                             payload=selector_payload,
-                            capability_index=planning_capability_index,
+                            capability_index=planner_validation_index,
                         )
                         if capability_selector_intent_plan is None:
                             capability_selector_failed = True

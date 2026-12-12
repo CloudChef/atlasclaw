@@ -157,23 +157,30 @@ def collect_capability_index_snapshot(*, agent: Any, deps) -> list[dict]:
         if provider_type and not _has_provider_instance_bucket(provider_instances, provider_type):
             continue
         tool_names.add(tool_name)
-        capability_index.append(
-            {
-                "capability_id": _build_capability_id("tool", tool_name),
-                "kind": "tool",
-                "name": tool_name,
-                "description": str(item.get("description", "") or "").strip(),
-                "locator": _format_tool_locator(item),
-                "provider_type": provider_type,
-                "artifact_types": _infer_artifact_types(
-                    name=tool_name,
-                    description=str(item.get("description", "") or "").strip(),
-                    capability_class=_normalize_optional_text(item.get("capability_class", "")),
-                    metadata=item,
-                ),
-                "declared_tool_names": [tool_name],
-            }
-        )
+        tool_entry: dict[str, Any] = {
+            "capability_id": _build_capability_id("tool", tool_name),
+            "kind": "tool",
+            "name": tool_name,
+            "description": str(item.get("description", "") or "").strip(),
+            "locator": _format_tool_locator(item),
+            "provider_type": provider_type,
+            "artifact_types": _infer_artifact_types(
+                name=tool_name,
+                description=str(item.get("description", "") or "").strip(),
+                capability_class=_normalize_optional_text(item.get("capability_class", "")),
+                metadata=item,
+            ),
+            "declared_tool_names": [tool_name],
+        }
+        if routing_visibility:
+            tool_entry["routing_visibility"] = routing_visibility
+        tool_use_when = _normalize_string_list(item.get("use_when", []))
+        if tool_use_when:
+            tool_entry["use_when"] = tool_use_when
+        tool_avoid_when = _normalize_string_list(item.get("avoid_when", []))
+        if tool_avoid_when:
+            tool_entry["avoid_when"] = tool_avoid_when
+        capability_index.append(tool_entry)
 
     for item in skills_snapshot:
         routing_visibility = _normalize_optional_text(
@@ -187,28 +194,35 @@ def collect_capability_index_snapshot(*, agent: Any, deps) -> list[dict]:
         provider_type = _provider_type_from_skill_entry(item)
         if provider_type:
             continue
-        capability_index.append(
-            {
-                "capability_id": _build_capability_id("skill", skill_name),
-                "kind": "skill",
-                "name": skill_name,
-                "description": str(item.get("description", "") or "").strip(),
-                "locator": (
-                    str(item.get("location") or item.get("category") or "built-in").strip()
-                    or "built-in"
-                ),
-                "provider_type": provider_type,
-                "artifact_types": _infer_artifact_types(
-                    name=skill_name,
-                    description=str(item.get("description", "") or "").strip(),
-                    capability_class=_normalize_optional_text(item.get("capability_class", "")),
-                    metadata=item,
-                ),
-                "declared_tool_names": _normalize_string_list(
-                    [item.get("qualified_skill_name", ""), item.get("skill_name", "")]
-                ),
-            }
-        )
+        skill_entry: dict[str, Any] = {
+            "capability_id": _build_capability_id("skill", skill_name),
+            "kind": "skill",
+            "name": skill_name,
+            "description": str(item.get("description", "") or "").strip(),
+            "locator": (
+                str(item.get("location") or item.get("category") or "built-in").strip()
+                or "built-in"
+            ),
+            "provider_type": provider_type,
+            "artifact_types": _infer_artifact_types(
+                name=skill_name,
+                description=str(item.get("description", "") or "").strip(),
+                capability_class=_normalize_optional_text(item.get("capability_class", "")),
+                metadata=item,
+            ),
+            "declared_tool_names": _normalize_string_list(
+                [item.get("qualified_skill_name", ""), item.get("skill_name", "")]
+            ),
+        }
+        if routing_visibility:
+            skill_entry["routing_visibility"] = routing_visibility
+        skill_use_when = _normalize_string_list(item.get("use_when", []))
+        if skill_use_when:
+            skill_entry["use_when"] = skill_use_when
+        skill_avoid_when = _normalize_string_list(item.get("avoid_when", []))
+        if skill_avoid_when:
+            skill_entry["avoid_when"] = skill_avoid_when
+        capability_index.append(skill_entry)
 
     return capability_index
 
@@ -394,26 +408,37 @@ def collect_md_skill_capability_entries(
             capability_class=_normalize_optional_text(metadata.get("capability_class", "")),
             metadata=metadata,
         )
-        entries.append(
-            {
-                "capability_id": _build_capability_id("md_skill", name or "unknown"),
-                "kind": "md_skill",
-                "name": name or "unknown",
-                "description": str(item.get("description", "") or "").strip(),
-                "locator": str(item.get("file_path", "")).strip() or name or "unknown",
-                "provider_type": provider_type,
-                "artifact_types": artifact_types,
-                "declared_tool_names": _extract_md_tool_names(item),
-                "declares_executable_tools": _metadata_declares_executable_tool(metadata),
-                "qualified_skill_name": name or "unknown",
-                "skill_name": str(item.get("name") or "").strip(),
-                "target_skill_names": _normalize_string_list(
-                    [name, item.get("name", "")]
-                ),
-                "target_capability_classes": _artifact_capability_classes(artifact_types),
-                "target_tool_names": _extract_md_executable_tool_names(item),
-            }
+        md_entry: dict[str, Any] = {
+            "capability_id": _build_capability_id("md_skill", name or "unknown"),
+            "kind": "md_skill",
+            "name": name or "unknown",
+            "description": str(item.get("description", "") or "").strip(),
+            "locator": str(item.get("file_path", "")).strip() or name or "unknown",
+            "provider_type": provider_type,
+            "artifact_types": artifact_types,
+            "declared_tool_names": _extract_md_tool_names(item),
+            "declares_executable_tools": _metadata_declares_executable_tool(metadata),
+            "qualified_skill_name": name or "unknown",
+            "skill_name": str(item.get("name") or "").strip(),
+            "target_skill_names": _normalize_string_list(
+                [name, item.get("name", "")]
+            ),
+            "target_capability_classes": _artifact_capability_classes(artifact_types),
+            "target_tool_names": _extract_md_executable_tool_names(item),
+        }
+        if routing_visibility:
+            md_entry["routing_visibility"] = routing_visibility
+        md_use_when = _normalize_string_list(
+            metadata.get("use_when", item.get("use_when", []))
         )
+        if md_use_when:
+            md_entry["use_when"] = md_use_when
+        md_avoid_when = _normalize_string_list(
+            metadata.get("avoid_when", item.get("avoid_when", []))
+        )
+        if md_avoid_when:
+            md_entry["avoid_when"] = md_avoid_when
+        entries.append(md_entry)
     return entries
 
 
@@ -447,40 +472,55 @@ def _provider_md_skill_capability_entries(
             display_skill_name=display_skill_name,
         )
         provider_skill_name = str(target_fields.get("provider_skill_name", "") or "")
-        entries.append(
-            {
-                "capability_id": provider_skill_capability_id(
-                    provider_name=instance_name,
-                    provider_type=resolved_provider_type,
-                    qualified_skill_name=name or "unknown",
-                    skill_name=skill_name,
-                    display_skill_name=display_skill_name,
-                ),
-                "kind": "provider_skill",
-                "name": provider_skill_name,
-                "description": " ".join(
-                    part
-                    for part in (
-                        description,
-                        provider_instance_usage_hint(instance_config),
-                    )
-                    if part
+        provider_entry: dict[str, Any] = {
+            "capability_id": provider_skill_capability_id(
+                provider_name=instance_name,
+                provider_type=resolved_provider_type,
+                qualified_skill_name=name or "unknown",
+                skill_name=skill_name,
+                display_skill_name=display_skill_name,
+            ),
+            "kind": "provider_skill",
+            "name": provider_skill_name,
+            "description": " ".join(
+                part
+                for part in (
+                    description,
+                    provider_instance_usage_hint(instance_config),
                 )
-                or "Authorized provider skill.",
-                "locator": str(item.get("file_path", "")).strip() or name or "unknown",
-                **target_fields,
-                "artifact_types": _infer_artifact_types(
-                    name=name,
-                    description=description,
-                    capability_class=_normalize_optional_text(
-                        metadata.get("capability_class", "")
-                    ),
-                    metadata=metadata,
+                if part
+            )
+            or "Authorized provider skill.",
+            "locator": str(item.get("file_path", "")).strip() or name or "unknown",
+            **target_fields,
+            "artifact_types": _infer_artifact_types(
+                name=name,
+                description=description,
+                capability_class=_normalize_optional_text(
+                    metadata.get("capability_class", "")
                 ),
-                "declared_tool_names": declared_tool_names,
-                "declares_executable_tools": _metadata_declares_executable_tool(metadata),
-            }
+                metadata=metadata,
+            ),
+            "declared_tool_names": declared_tool_names,
+            "declares_executable_tools": _metadata_declares_executable_tool(metadata),
+        }
+        routing_visibility = _normalize_optional_text(
+            metadata.get("routing_visibility", ""),
+            metadata.get("planner_visibility", ""),
         )
+        if routing_visibility:
+            provider_entry["routing_visibility"] = routing_visibility
+        provider_use_when = _normalize_string_list(
+            metadata.get("use_when", item.get("use_when", []))
+        )
+        if provider_use_when:
+            provider_entry["use_when"] = provider_use_when
+        provider_avoid_when = _normalize_string_list(
+            metadata.get("avoid_when", item.get("avoid_when", []))
+        )
+        if provider_avoid_when:
+            provider_entry["avoid_when"] = provider_avoid_when
+        entries.append(provider_entry)
     return entries
 
 
