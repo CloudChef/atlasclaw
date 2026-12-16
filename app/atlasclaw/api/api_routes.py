@@ -84,7 +84,10 @@ from app.atlasclaw.api.service_provider_schemas import (
 from .deps_context import get_api_context
 from app.atlasclaw.skills.permission_service import skill_permission_service
 from .services.auth_service import load_profile_snapshot
-from .model_config_routes import router as model_config_router
+from .model_config_routes import (
+    _commit_and_refresh_runtime_tokens,
+    router as model_config_router,
+)
 from .model_usage_routes import router as model_usage_router
 from .provider_info_routes import router as provider_info_router
 from .access_token_routes import router as access_token_router
@@ -769,6 +772,23 @@ async def create_token_config(
     token = await ModelTokenConfigService.create(session, token_data)
     response = TokenResponse.model_validate(token)
     response.api_key_masked = ModelTokenConfigService.get_masked_api_key(token)
+    await AuditService.log_audit(
+        session=session,
+        entity_type="token_config",
+        entity_id=token.id,
+        action="CREATE",
+        user_id=authz.user.user_id,
+        new_value={
+            "id": token.id,
+            "name": token.name,
+            "provider": token.provider,
+            "model": token.model,
+            "base_url": token.base_url,
+            "is_active": token.is_active,
+            "has_api_key": bool(token.api_key_encrypted),
+        },
+    )
+    await _commit_and_refresh_runtime_tokens(session)
     return response
 
 
@@ -826,6 +846,23 @@ async def update_token_config(
 
     response = TokenResponse.model_validate(token)
     response.api_key_masked = ModelTokenConfigService.get_masked_api_key(token)
+    await AuditService.log_audit(
+        session=session,
+        entity_type="token_config",
+        entity_id=token.id,
+        action="UPDATE",
+        user_id=authz.user.user_id,
+        new_value={
+            "id": token.id,
+            "name": token.name,
+            "provider": token.provider,
+            "model": token.model,
+            "base_url": token.base_url,
+            "is_active": token.is_active,
+            "has_api_key": bool(token.api_key_encrypted),
+        },
+    )
+    await _commit_and_refresh_runtime_tokens(session)
     return response
 
 
@@ -837,9 +874,29 @@ async def delete_token_config(
 ) -> None:
     """Delete a Token configuration."""
     ensure_permission(authz, "tokens.delete", detail="Missing permission: tokens.delete")
+    existing = await ModelTokenConfigService.get_by_id(session, token_id)
+    if existing is None:
+        raise HTTPException(status_code=404, detail="Token config not found")
+    old_value = {
+        "id": existing.id,
+        "name": existing.name,
+        "provider": existing.provider,
+        "model": existing.model,
+        "base_url": existing.base_url,
+        "is_active": existing.is_active,
+    }
     deleted = await ModelTokenConfigService.delete(session, token_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Token config not found")
+    await AuditService.log_audit(
+        session=session,
+        entity_type="token_config",
+        entity_id=token_id,
+        action="DELETE",
+        user_id=authz.user.user_id,
+        old_value=old_value,
+    )
+    await _commit_and_refresh_runtime_tokens(session)
 
 
 # ============== Service Provider Config Routes ==============

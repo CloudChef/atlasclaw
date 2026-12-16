@@ -14,7 +14,7 @@ import {
   getAgentInfo,
   getAgentStatus,
   getSessionHistory
-} from './api-client.js?v=32'
+} from './api-client.js?v=33'
 import { createStreamHandler } from './stream-handler.js?v=29'
 import { buildApiUrl } from './config.js?v=27'
 import { translateIfExists, getCurrentLocale } from './i18n.js'
@@ -1104,6 +1104,9 @@ async function runAgentMessage(messageText, selectedCapability, signals, options
       try {
         const errorData = await response.json()
         if (errorData?.detail) {
+          if (errorData.detail?.code === 'model_not_configured' && typeof chatCallbacks.onModelNotConfigured === 'function') {
+            chatCallbacks.onModelNotConfigured()
+          }
           errorMessage = attachmentErrorMessage(errorData.detail)
         }
       } catch (_) {

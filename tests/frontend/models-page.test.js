@@ -495,3 +495,101 @@ test('ignores delegated edit and delete actions on readonly file model rows', as
   expect(root.querySelector('#deleteDialog').classList.contains('hidden')).toBe(true)
   expect(fetch.mock.calls.some(([url, options]) => String(url).includes('/api/model-configs/file%3A0') && options?.method === 'DELETE')).toBe(false)
 })
+
+test('displays unbound token status, allows saving inactive unbound draft, and verifies model connection', async () => {
+  let savedPayload = null
+  let verifyPayload = null
+  global.fetch = jest.fn((url, options = {}) => {
+    const target = String(url)
+    if (target.includes('/locales/')) return Promise.resolve(response(JSON.parse(readFileSync('locales/en-US.json', 'utf8'))))
+    if (target.includes('/api/model-usage')) return usageHandler(target)
+    if (target.endsWith('/api/providers')) return Promise.resolve(response({
+      deepseek: { base_url: 'https://api.deepseek.com', api_type: 'openai', models: ['deepseek-chat'] }
+    }))
+    if (target.endsWith('/api/model-configs/verify') && options.method === 'POST') {
+      verifyPayload = JSON.parse(options.body)
+      return Promise.resolve(response({ ok: true, latency_ms: 128, detail: 'Connection verified' }))
+    }
+    if (target.endsWith('/api/model-configs') && options.method === 'POST') {
+      savedPayload = JSON.parse(options.body)
+      return Promise.resolve(response({
+        id: 'draft-1',
+        credential_status: savedPayload.api_key ? 'configured' : 'unbound',
+        ...savedPayload
+      }))
+    }
+    if (target.endsWith('/api/model-configs')) {
+      return Promise.resolve(response([{
+        id: 'unbound-1',
+        name: 'unbound-deepseek',
+        provider: 'deepseek',
+        model_id: 'deepseek-chat',
+        is_active: false,
+        credential_status: 'unbound'
+      }]))
+    }
+    return Promise.resolve(response({}))
+  })
+
+  await page.mount(root)
+  await flush()
+
+  expect(root.querySelector('.model-row').textContent).toContain('Token unbound')
+  expect(root.querySelector('.status-unbound')).not.toBeNull()
+
+  root.querySelector('#btnCreateModelInPage').click()
+  const provider = root.querySelector('#modelProvider')
+  provider.value = 'deepseek'
+  provider.dispatchEvent(new Event('change', { bubbles: true }))
+  const modelSelect = root.querySelector('#modelModelId')
+  modelSelect.value = 'deepseek-chat'
+  modelSelect.dispatchEvent(new Event('change', { bubbles: true }))
+
+  // Inactive draft without API key can be saved first
+  root.querySelector('#modelIsActive').checked = false
+  root.querySelector('#btnFormSave').click()
+  await flush()
+  expect(savedPayload).toMatchObject({
+    provider: 'deepseek',
+    model_id: 'deepseek-chat',
+    api_key: null,
+    is_active: false
+  })
+
+  // Test Connection calls /api/model-configs/verify and renders inline latency feedback
+  root.querySelector('#btnCreateModelInPage').click()
+  provider.value = 'deepseek'
+  provider.dispatchEvent(new Event('change', { bubbles: true }))
+  modelSelect.value = 'deepseek-chat'
+  modelSelect.dispatchEvent(new Event('change', { bubbles: true }))
+  root.querySelector('#modelApiKey').value = 'sk-deepseek-valid'
+  root.querySelector('#btnTestConnection').click()
+  await flush()
+
+  expect(verifyPayload).toMatchObject({
+    provider: 'deepseek',
+    model_id: 'deepseek-chat',
+    base_url: 'https://api.deepseek.com',
+    api_key: 'sk-deepseek-valid'
+  })
+  const verifyStatus = root.querySelector('#modelVerifyStatus')
+  expect(verifyStatus.hidden).toBe(false)
+  expect(verifyStatus.textContent).toContain('128 ms')
+})
+
+test('SPA router navigate("/models?setup=first") preserves query string, auto-opens create form, and cleans URL', async () => {
+  const { createRouter } = await import('../../app/frontend/scripts/router.js')
+  const router = createRouter(
+    [{ path: '/models', loader: () => Promise.resolve(page) }],
+    { contentContainer: root }
+  )
+
+  router.navigate('/models?setup=first')
+  await flush()
+  await flush()
+
+  expect(root.querySelector('.model-form-page').style.display).toBe('block')
+  expect(root.querySelector('.model-list-page').style.display).toBe('none')
+  expect(window.location.pathname).toBe('/models')
+  expect(window.location.search).toBe('')
+})

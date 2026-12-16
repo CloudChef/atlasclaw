@@ -12,7 +12,7 @@ LLM_PROVIDER="${LLM_PROVIDER:-deepseek}"
 LLM_MODEL="${LLM_MODEL:-deepseek-chat}"
 LLM_BASE_URL="${LLM_BASE_URL:-https://api.deepseek.com}"
 LLM_API_TYPE="${LLM_API_TYPE:-openai}"
-LLM_API_KEY="${LLM_API_KEY:-YOUR_API_KEY_HERE}"
+LLM_API_KEY="${LLM_API_KEY:-}"
 
 ADMIN_USERNAME="${ADMIN_USERNAME:-admin}"
 ADMIN_PASSWORD="${ADMIN_PASSWORD:-admin}"
@@ -52,20 +52,9 @@ else
   echo "docker-compose.yml already exists, keeping existing file."
 fi
 
-cat > workspace/atlasclaw.json <<EOF
-{
-  "workspace": {
-    "path": "/app/workspace"
-  },
-  "database": {
-    "type": "sqlite",
-    "sqlite": {
-      "path": "/app/data/atlasclaw.db"
-    }
-  },
-  "providers_root": "/app/extensions/providers",
-  "skills_root": "/app/extensions/skills",
-  "channels_root": "/app/extensions/channels",
+if [ ! -f workspace/atlasclaw.json ] || [ "${FORCE_REWRITE_CONFIG:-false}" = "true" ]; then
+  if [ -n "$LLM_API_KEY" ] || [ "$LLM_PROVIDER" = "ollama" ] || [ "$LLM_PROVIDER" = "vllm" ]; then
+    MODEL_JSON=$(cat <<MODEL_EOF
   "model": {
     "primary": "$LLM_ID",
     "fallbacks": [],
@@ -81,6 +70,34 @@ cat > workspace/atlasclaw.json <<EOF
       }
     ]
   },
+MODEL_EOF
+)
+  else
+    MODEL_JSON=$(cat <<MODEL_EOF
+  "model": {
+    "fallbacks": [],
+    "temperature": 0.2,
+    "tokens": []
+  },
+MODEL_EOF
+)
+  fi
+
+  cat > workspace/atlasclaw.json <<EOF
+{
+  "workspace": {
+    "path": "/app/workspace"
+  },
+  "database": {
+    "type": "sqlite",
+    "sqlite": {
+      "path": "/app/data/atlasclaw.db"
+    }
+  },
+  "providers_root": "/app/extensions/providers",
+  "skills_root": "/app/extensions/skills",
+  "channels_root": "/app/extensions/channels",
+$MODEL_JSON
   "auth": {
     "provider": "local",
     "local": {
@@ -96,7 +113,10 @@ cat > workspace/atlasclaw.json <<EOF
 }
 EOF
 
-chmod 600 workspace/atlasclaw.json
+  chmod 600 workspace/atlasclaw.json
+else
+  echo "workspace/atlasclaw.json already exists, keeping existing file."
+fi
 
 if [ "$INSTALL_PROVIDERS" = "true" ]; then
   cd "$INSTALL_DIR/extensions"

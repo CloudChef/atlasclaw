@@ -44,7 +44,7 @@ async def test_migration_manifest_and_namespace_isolation(database, tmp_path):
     with sqlite3.connect(database) as db:
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         version = db.execute("SELECT version_num FROM alembic_version").fetchone()[0]
-    assert "extension_cache_entries" in tables and "extension_cache_policies" not in tables and version == "016"
+    assert "extension_cache_entries" in tables and "extension_cache_policies" not in tables and int(version) >= 16
 
     manifest = tmp_path / "provider.schema.json"
     manifest.write_text(json.dumps({

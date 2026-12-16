@@ -32,6 +32,7 @@ from app.atlasclaw.agent.runner_tool.runner_progress_hooks import (
 from app.atlasclaw.core.deps import SkillDeps
 from app.atlasclaw.core.chat_attachments import ImageInputError
 from app.atlasclaw.core.chat_documents import compose_model_prompt
+from app.atlasclaw.core.token_pool import ModelNotConfiguredError
 from app.atlasclaw.core.trace import bind_trace_context, resolve_trace_context
 
 
@@ -67,9 +68,13 @@ class RunnerExecutionRuntimeMixin:
     ) -> tuple[Any, Optional[str], Optional[Any]]:
         """Resolve an isolated model-bound agent and its binding selection."""
         if self.token_policy is None or self.agent_pool is None or self.agent_factory is None:
+            if self.agent is None:
+                raise ModelNotConfiguredError()
             return self.agent, None, None
 
         await self.token_policy.refresh_tokens()
+        if not self.token_policy.token_pool.tokens:
+            raise ModelNotConfiguredError()
         extra = deps.extra if isinstance(deps.extra, dict) else {}
         binding_selection = None
         resolver = getattr(self, "model_binding_resolver", None)
@@ -216,12 +221,12 @@ class RunnerExecutionRuntimeMixin:
         if token is None:
             if binding_target is not None and resolver is not None:
                 raise RuntimeError("No model satisfies the selected Skill binding and capabilities")
-            if extra.get("_chat_image_inputs"):
+            if extra.get("_chat_image_inputs") and self.token_policy.token_pool.tokens:
                 raise ImageInputError(
                     "model_image_disabled",
                     "Image analysis is not enabled for an available model.",
                 )
-            return self.agent, None, None
+            raise ModelNotConfiguredError()
 
         eligible = extra.get("_chat_vision_tokens")
         if (

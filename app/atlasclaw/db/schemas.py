@@ -475,6 +475,11 @@ class ModelConfigResponse(BaseModel):
     model_id: str
     base_url: Optional[str] = None
     api_key_masked: Optional[str] = Field(default=None, description="Masked API key (e.g., sk-xxx...xxx)")
+    has_api_key: bool = Field(default=False, description="Whether a non-placeholder API key is stored")
+    credential_status: Literal["configured", "unbound"] = Field(
+        default="configured",
+        description="Whether usable model credentials are bound",
+    )
     api_type: str
     context_window: int
     max_tokens: int
@@ -502,6 +507,8 @@ class FileModelConfigResponse(BaseModel):
     model_id: str
     base_url: str
     api_key_masked: Optional[str] = None
+    has_api_key: bool = False
+    credential_status: Literal["configured", "unbound"] = "configured"
     api_type: str
     context_window: Optional[int] = None
     max_tokens: Optional[int] = None
@@ -518,6 +525,30 @@ class ModelConfigListResponse(BaseModel):
     model_configs: List[ModelConfigResponse]
     total: int
     file_models: List[FileModelConfigResponse] = Field(default_factory=list)
+
+
+class ModelConfigVerifyRequest(BaseModel):
+    """Schema for testing connectivity of a draft or saved Model Config."""
+
+    model_config_id: Optional[str] = Field(
+        default=None,
+        description="Existing DB model config ID to reuse stored API key when api_key is omitted",
+    )
+    provider: str = Field(..., min_length=1, max_length=50)
+    model_id: str = Field(..., min_length=1, max_length=200)
+    base_url: Optional[str] = Field(default=None, max_length=500)
+    api_key: Optional[str] = Field(default=None)
+    api_type: Optional[str] = Field(default=None, max_length=20)
+
+
+class ModelConfigVerifyResponse(BaseModel):
+    """Result of testing connectivity to an LLM model endpoint."""
+
+    ok: bool
+    latency_ms: int = 0
+    resolved_model: Optional[str] = None
+    error_code: Optional[str] = None
+    detail: str = ""
 
 
 # ============== Pagination Schemas ==============

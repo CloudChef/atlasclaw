@@ -41,10 +41,14 @@ class DynamicTokenPolicy:
             entries = await self._token_loader()
             self.token_pool.replace_tokens(entries)
             if not entries:
-                raise RuntimeError("No usable model credentials are configured")
+                with self._lock:
+                    self._session_token_map.clear()
+                    self.primary_token_id = None
+                    self._managed_credentials = {}
+                return
             managed = [entry for entry in entries if entry.source_model_config_id]
             credentials = {entry.source_model_config_id: entry.credential_fingerprint for entry in managed}
-            current = self.token_pool.tokens.get(self.primary_token_id)
+            current = self.token_pool.tokens.get(self.primary_token_id) if self.primary_token_id else None
             with self._lock:
                 if managed:
                     if current is None or not current.source_model_config_id:
@@ -57,7 +61,21 @@ class DynamicTokenPolicy:
                             and self.token_pool.tokens[token_id].source_model_config_id
                         }
                 else:
-                    self.primary_token_id = self._configured_primary_token_id
+                    if (
+                        self._configured_primary_token_id
+                        and self._configured_primary_token_id in self.token_pool.tokens
+                    ):
+                        self.primary_token_id = self._configured_primary_token_id
+                    elif current is not None:
+                        self.primary_token_id = current.token_id
+                    else:
+                        best = max(entries, key=lambda item: (item.priority, item.weight))
+                        self.primary_token_id = best.token_id
+                    self._session_token_map = {
+                        key: token_id
+                        for key, token_id in self._session_token_map.items()
+                        if token_id in self.token_pool.tokens
+                    }
                 self._managed_credentials = credentials
 
     def select_for_session(

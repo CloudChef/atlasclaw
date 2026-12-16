@@ -703,4 +703,95 @@ describe('chat page', () => {
     expect(sidebarText).toContain('Newest title')
     expect(sidebarText).not.toContain('Stale title')
   })
+
+  test('renders actionable model setup CTA for admins and contact prompt for regular users when unconfigured', async () => {
+    let canConfigure = true
+    const navigateMock = jest.fn()
+    window.__spaRouter = { navigate: navigateMock }
+
+    const originalFetch = global.fetch
+    global.fetch = jest.fn((url, options = {}) => {
+      const target = String(url)
+      if (target.endsWith('/api/agent/model-status')) {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({
+            model_ready: false,
+            active_model_count: 0,
+            can_configure_models: canConfigure
+          })
+        })
+      }
+      return originalFetch(url, options)
+    })
+
+    const chatPage = await import('../../app/frontend/scripts/pages/chat.js')
+    const container = document.getElementById('page-root')
+    await chatPage.mount(container)
+
+    const banner = container.querySelector('#chat-model-unconfigured')
+    expect(banner.hidden).toBe(false)
+    const setupLink = container.querySelector('#chat-goto-model-config')
+    expect(setupLink).not.toBeNull()
+    setupLink.click()
+    expect(navigateMock).toHaveBeenCalledWith('/models?setup=first')
+    await chatPage.unmount()
+
+    canConfigure = false
+    await chatPage.mount(container)
+    const userBanner = container.querySelector('#chat-model-unconfigured')
+    expect(userBanner.hidden).toBe(false)
+    expect(userBanner.textContent).toContain('administrator')
+    expect(container.querySelector('#chat-goto-model-config')).toBeNull()
+    await chatPage.unmount()
+    delete window.__spaRouter
+  })
+
+  test('switches unconfigured notice to non-overlay banner mode when conversation has visible messages', async () => {
+    jest.resetModules()
+
+    let localCallbacks = null
+    jest.unstable_mockModule('../../app/frontend/scripts/chat-ui.js', () => ({
+      initChat: jest.fn(async (_element, callbacks = {}) => {
+        localCallbacks = callbacks
+      }),
+      activateSession: jest.fn(async () => false),
+      abortCurrentStream: jest.fn(),
+      getCurrentAgentInfo: jest.fn(() => ({ name: 'AtlasClaw Enterprise AI Assistant' })),
+      focusChatInput: jest.fn(),
+      cancelChatInputFocusRetry: jest.fn(),
+      renderContextObjectActions: jest.fn()
+    }))
+
+    const originalFetch = global.fetch
+    global.fetch = jest.fn((url, options = {}) => {
+      const target = String(url)
+      if (target.endsWith('/api/agent/model-status')) {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({
+            model_ready: false,
+            active_model_count: 0,
+            can_configure_models: true
+          })
+        })
+      }
+      return originalFetch(url, options)
+    })
+
+    const chatPage = await import('../../app/frontend/scripts/pages/chat.js')
+    const container = document.getElementById('page-root')
+    await chatPage.mount(container)
+
+    const emptyState = container.querySelector('#chat-empty-state')
+    expect(emptyState.classList.contains('hidden')).toBe(false)
+    expect(emptyState.classList.contains('chat-empty-banner-only')).toBe(false)
+
+    localCallbacks.onConversationStateChange({ hasMessages: true })
+    expect(emptyState.classList.contains('hidden')).toBe(false)
+    expect(emptyState.classList.contains('chat-empty-banner-only')).toBe(true)
+    expect(container.classList.contains('chat-empty-mode')).toBe(false)
+
+    await chatPage.unmount()
+  })
 })

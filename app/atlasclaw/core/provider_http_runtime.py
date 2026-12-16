@@ -208,8 +208,30 @@ class ProviderVisualRuntime:
         agent = getattr(agent_runner, "agent", None)
         self._model = getattr(agent, "model", None)
         self._model_settings = getattr(agent, "model_settings", None)
-        self.model_name = str(getattr(self._model, "model_name", "") or "").strip()
+        self._token_policy = (
+            getattr(binding_resolver, "token_policy", None)
+            or getattr(agent_runner, "token_policy", None)
+        )
+        self._explicit_model_name = str(getattr(self._model, "model_name", "") or "").strip()
         self._visual_identity_inflight: dict[tuple[str, str], asyncio.Task[str]] = {}
+
+    @property
+    def model_name(self) -> str:
+        """Return the configured seed or active runtime pool model name."""
+        if self._explicit_model_name:
+            return self._explicit_model_name
+        pool_tokens = getattr(getattr(self._token_policy, "token_pool", None), "tokens", None)
+        if isinstance(pool_tokens, dict) and pool_tokens:
+            primary_id = getattr(self._token_policy, "primary_token_id", None)
+            primary_tok = pool_tokens.get(primary_id) if primary_id else None
+            if primary_tok is None:
+                primary_tok = next(iter(pool_tokens.values()), None)
+            return str(getattr(primary_tok, "model", "") or "").strip()
+        return ""
+
+    @model_name.setter
+    def model_name(self, value: str) -> None:
+        self._explicit_model_name = str(value or "").strip()
 
     @property
     def available(self) -> bool:
@@ -218,7 +240,14 @@ class ProviderVisualRuntime:
         This indicates model presence only; provider-specific format capability is
         still validated by the provider converter.
         """
-        return self._binding_resolver is not None or self._model is not None
+        if self._model is not None:
+            return True
+        if self._binding_resolver is None:
+            return False
+        pool_tokens = getattr(getattr(self._token_policy, "token_pool", None), "tokens", None)
+        if isinstance(pool_tokens, dict):
+            return bool(pool_tokens)
+        return True
 
     async def visual_cache_identity(
         self,
@@ -305,7 +334,9 @@ class ProviderVisualRuntime:
         required_capabilities: dict[str, Any],
     ) -> tuple[Any, str]:
         """Validate actor/skill context and resolve the committed binding selection."""
-        from app.atlasclaw.core.model_bindings import BindingTarget
+        from fastapi import HTTPException
+
+        from app.atlasclaw.core.model_bindings import BindingTarget, ModelBindingError
 
         authz = await self._refresh_current_authorization_context()
         if authz is None:
@@ -336,12 +367,51 @@ class ProviderVisualRuntime:
                 instance_name=self._provider_instance,
             )
         )
-        selection = await self._binding_resolver.resolve(
-            target,
-            authz=authz,
-            required_capabilities=required_capabilities,
-            admission=self._admission,
-        )
+        try:
+            selection = await self._binding_resolver.resolve(
+                target,
+                authz=authz,
+                required_capabilities=required_capabilities,
+                admission=self._admission,
+            )
+        except HTTPException as exc:
+            if exc.status_code in {401, 403}:
+                raise ProviderHttpRuntimeError(
+                    "Provider Skill permission denied",
+                    status_code=exc.status_code,
+                    code="provider_skill_permission_denied",
+                ) from exc
+            raise ProviderHttpRuntimeError(
+                "Provider authorization could not be refreshed",
+                status_code=503,
+                code="provider_model_authz_unavailable",
+            ) from exc
+        except ModelBindingError as exc:
+            message = str(exc) or "A configured Provider model is required for this operation"
+            lowered = message.lower()
+            if "not registered or is disabled" in lowered:
+                raise ProviderHttpRuntimeError(
+                    message,
+                    status_code=403,
+                    code="provider_disabled",
+                ) from exc
+            if "admission" in lowered:
+                raise ProviderHttpRuntimeError(
+                    message,
+                    status_code=403,
+                    code="provider_model_authz_mismatch",
+                ) from exc
+            if lowered.startswith("unknown ") or "does not belong" in lowered:
+                raise ProviderHttpRuntimeError(
+                    message,
+                    status_code=404,
+                    code="provider_skill_unavailable",
+                ) from exc
+            raise ProviderHttpRuntimeError(
+                message,
+                status_code=503,
+                code="provider_model_unavailable",
+            ) from exc
         return selection, authz_user_id
 
     async def check_model_binding(

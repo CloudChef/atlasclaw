@@ -7,12 +7,13 @@
  */
 
 import { initSession, getSessionKey, setSessionKey, validateChatSessionCandidate } from '../session-manager.js?v=36'
-import { initChat, activateSession, abortCurrentStream, getCurrentAgentInfo, focusChatInput, cancelChatInputFocusRetry } from '../chat-ui.js?v=51'
-import { listSessions, deleteSession } from '../api-client.js?v=32'
+import { initChat, activateSession, abortCurrentStream, getCurrentAgentInfo, focusChatInput, cancelChatInputFocusRetry } from '../chat-ui.js?v=52'
+import { listSessions, deleteSession, getAgentModelStatus } from '../api-client.js?v=33'
+import { buildAppUrl } from '../config.js'
 import { translateIfExists } from '../i18n.js'
 import { updateHeaderTitleText } from '../components/header.js?v=27'
 import { restoreInputFocus } from '../dom-utils.js?v=27'
-import { EmbedContextController } from '../embed/context-controller.js?v=51'
+import { EmbedContextController } from '../embed/context-controller.js?v=52'
 
 let chatElement = null
 let mounted = false
@@ -27,6 +28,7 @@ let embedContextController = null
 let floatingToolbar = null
 let conversationHasVisibleMessages = false
 let sessionsLoadGeneration = 0
+let modelReadinessState = { modelReady: true, canConfigureModels: false }
 const activeRunCountsBySession = new Map()
 
 const handleExternalChatSessionChange = (event) => {
@@ -86,6 +88,7 @@ function buildSessionDraftTitle(messageText) {
 export async function mount(container) {
   pageContainer = container
   conversationHasVisibleMessages = false
+  modelReadinessState = { modelReady: true, canConfigureModels: false }
   activeRunCountsBySession.clear()
   const embedSurface = window.__atlasclawEmbedSurface
   const floatingEnabled = embedSurface?.surface === 'floating' && embedSurface?.bootstrapValidated === true
@@ -104,6 +107,7 @@ export async function mount(container) {
           <div class="chat-empty-inner">
             <h1 class="chat-empty-title"></h1>
             <p class="chat-empty-copy"></p>
+            <div id="chat-model-unconfigured" class="chat-model-unconfigured" hidden></div>
           </div>
         </div>
         <div class="chat-canvas-frame">
@@ -150,14 +154,17 @@ export async function mount(container) {
     onUserTurnStarted: handleUserTurnStarted,
     onRunActivityChange: handleRunActivityChange,
     onRunCompleted: handleRunCompleted,
+    onModelNotConfigured: () => { void refreshModelReadiness() },
     getTurnContext: () => embedContextController?.getTurnContext() || null
   })
 
   currentAgentName = getCurrentAgentInfo()?.name || currentAgentName
-  await loadSessions()
+  await Promise.all([loadSessions(), refreshModelReadiness()])
   mounted = true
   window.addEventListener('atlasclaw:active-chat-session-changed', handleExternalChatSessionChange)
-  focusChatInput()
+  if (modelReadinessState.modelReady) {
+    focusChatInput()
+  }
 }
 
 export async function unmount() {
@@ -178,6 +185,7 @@ export async function unmount() {
   searchQuery = ''
   pendingDeleteSessionKey = null
   conversationHasVisibleMessages = false
+  modelReadinessState = { modelReady: true, canConfigureModels: false }
   activeRunCountsBySession.clear()
   mounted = false
 }
@@ -408,13 +416,92 @@ function handleConversationStateChange({ hasMessages, agentInfo }) {
   syncHeaderTitle(hasMessages)
 }
 
+async function refreshModelReadiness() {
+  try {
+    const status = await getAgentModelStatus()
+    if (!pageContainer) return
+    if (status && status.model_ready === false) {
+      modelReadinessState = {
+        modelReady: false,
+        canConfigureModels: status.can_configure_models === true
+      }
+    } else {
+      modelReadinessState = {
+        modelReady: true,
+        canConfigureModels: status?.can_configure_models === true
+      }
+    }
+  } catch (error) {
+    console.warn('[ChatPage] Failed to query model readiness:', error)
+    modelReadinessState = { modelReady: true, canConfigureModels: false }
+  }
+  renderModelUnconfiguredBanner()
+  updateEmptyStateVisibility()
+}
+
+function renderModelUnconfiguredBanner() {
+  const banner = pageContainer?.querySelector('#chat-model-unconfigured')
+  if (!banner) return
+
+  if (modelReadinessState.modelReady) {
+    banner.hidden = true
+    banner.innerHTML = ''
+    if (chatElement) {
+      chatElement.removeAttribute('data-model-unconfigured')
+    }
+    return
+  }
+
+  const title = getTranslatedText('chat.modelUnconfiguredTitle', 'No Active Model Configured')
+  const description = modelReadinessState.canConfigureModels
+    ? getTranslatedText(
+        'chat.modelUnconfiguredAdminCopy',
+        'Configure a model and API token in Model Management. Conversations become available immediately after saving.'
+      )
+    : getTranslatedText(
+        'chat.modelUnconfiguredUserCopy',
+        'No active model is configured yet. Please contact an administrator to configure a model and API token.'
+      )
+  const actionLabel = getTranslatedText('chat.configureModelNow', 'Configure Model & Token')
+  const modelsHref = buildAppUrl('/models?setup=first')
+
+  banner.innerHTML = `
+    <div class="chat-model-unconfigured-card" role="status" aria-live="polite">
+      <div class="chat-model-unconfigured-title">${escapeHtml(title)}</div>
+      <p class="chat-model-unconfigured-desc">${escapeHtml(description)}</p>
+      ${modelReadinessState.canConfigureModels ? `
+        <a id="chat-goto-model-config" class="chat-model-setup-btn" href="${escapeHtml(modelsHref)}">${escapeHtml(actionLabel)}</a>
+      ` : ''}
+    </div>
+  `
+  banner.hidden = false
+  if (chatElement) {
+    chatElement.setAttribute('data-model-unconfigured', 'true')
+  }
+
+  const setupLink = banner.querySelector('#chat-goto-model-config')
+  if (setupLink) {
+    setupLink.addEventListener('click', (event) => {
+      if (window.__spaRouter) {
+        event.preventDefault()
+        window.__spaRouter.navigate('/models?setup=first')
+      }
+    })
+  }
+}
+
 function updateEmptyStateVisibility() {
   const emptyState = pageContainer?.querySelector('#chat-empty-state')
   if (!emptyState) return
   const hasActiveRun = (activeRunCountsBySession.get(currentSessionKey) || 0) > 0
-  const showEmptyState = !conversationHasVisibleMessages && !hasActiveRun
+  const isConversationEmpty = !conversationHasVisibleMessages && !hasActiveRun
+  const isUnconfigured = !modelReadinessState.modelReady
+  const showEmptyState = isConversationEmpty || isUnconfigured
+  const bannerOnlyMode = !isConversationEmpty && isUnconfigured
   emptyState.classList.toggle('hidden', !showEmptyState)
-  pageContainer.classList.toggle('chat-empty-mode', showEmptyState)
+  emptyState.classList.toggle('chat-empty-banner-only', bannerOnlyMode)
+  pageContainer.classList.toggle('chat-empty-mode', isConversationEmpty)
+  pageContainer.classList.toggle('chat-model-unconfigured-mode', isUnconfigured)
 }
 
 function syncHeaderTitle(hasMessages = true) {

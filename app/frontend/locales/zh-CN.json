@@ -501,6 +501,13 @@
       "model_image_unsupported": "当前模型接口不支持图片分析，请检查模型配置。",
       "image_context_limit": "图片超出当前模型的上下文容量，请减少图片数量或分辨率。"
     },
+    "errors": {
+      "model_not_configured": "系统当前尚未配置可用模型，请先完成模型与 API Token 配置。"
+    },
+    "modelUnconfiguredTitle": "尚未配置可用大模型",
+    "modelUnconfiguredAdminCopy": "请前往「模型管理」配置模型并绑定 API Token，保存后无需重启服务即可开始对话。",
+    "modelUnconfiguredUserCopy": "系统当前尚未配置可用大模型，请联系管理员在控制台完成模型与 Token 配置。",
+    "configureModelNow": "前往配置模型与 Token",
     "placeholder": "请输入您的问题...",
     "openFile": "打开预览",
     "copyMessage": "复制消息",
@@ -1109,6 +1116,8 @@
     "isActiveHint": "允许助手使用此模型。",
     "active": "已启用",
     "inactive": "已禁用",
+    "tokenUnbound": "未绑定 Token",
+    "testingConnection": "正在测试...",
     "edit": "编辑",
     "delete": "删除",
     "toggleApiKeyVisibility": "切换显示/隐藏",

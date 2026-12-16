@@ -333,8 +333,8 @@ class TokenConfig(BaseModel):
     id: str
     provider: str
     model: str
-    base_url: str
-    api_key: str
+    base_url: str = ""
+    api_key: str = ""
     api_type: str = "openai"
     priority: int = 0
     weight: int = 100

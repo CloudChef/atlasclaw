@@ -501,6 +501,13 @@
       "model_image_unsupported": "The current model endpoint does not support images. Check the model configuration.",
       "image_context_limit": "Images exceed the model context capacity. Reduce their count or resolution."
     },
+    "errors": {
+      "model_not_configured": "No active model is configured yet. Please configure a model and API token first."
+    },
+    "modelUnconfiguredTitle": "No Active Model Configured",
+    "modelUnconfiguredAdminCopy": "Configure a model and API token in Model Management. Conversations become available immediately after saving.",
+    "modelUnconfiguredUserCopy": "No active model is configured yet. Please contact an administrator to configure a model and API token.",
+    "configureModelNow": "Configure Model & Token",
     "placeholder": "Enter your question...",
     "openFile": "Open",
     "copyMessage": "Copy message",
@@ -1109,6 +1116,8 @@
     "isActiveHint": "Make this model available to the assistant.",
     "active": "Active",
     "inactive": "Inactive",
+    "tokenUnbound": "Token unbound",
+    "testingConnection": "Testing...",
     "edit": "Edit",
     "delete": "Delete",
     "toggleApiKeyVisibility": "Toggle visibility",

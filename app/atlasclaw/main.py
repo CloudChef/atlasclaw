@@ -570,14 +570,18 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             print(f"[AtlasClaw] Warning: Failed to load model configs from database: {e}")
 
-    if not token_entries:
-        raise RuntimeError("No token configurations found. Please configure tokens in database or atlasclaw.json")
-
-    if primary_token_id and not any(t.token_id == primary_token_id for t in token_entries):
-        print(f"[AtlasClaw] Warning: primary token '{primary_token_id}' not found, using first token")
-        primary_token_id = token_entries[0].token_id
-    elif not primary_token_id:
-        primary_token_id = token_entries[0].token_id
+    if token_entries:
+        if primary_token_id and not any(t.token_id == primary_token_id for t in token_entries):
+            print(f"[AtlasClaw] Warning: primary token '{primary_token_id}' not found, using first token")
+            primary_token_id = token_entries[0].token_id
+        elif not primary_token_id:
+            primary_token_id = token_entries[0].token_id
+    else:
+        primary_token_id = None
+        print(
+            "[AtlasClaw] Started in UNCONFIGURED model mode (0 active model tokens). "
+            "Configure models via Web UI (#/models)."
+        )
 
 
     token_pool = TokenPool()
@@ -643,8 +647,12 @@ async def lifespan(app: FastAPI):
         _skill_registry.register_to_agent(built_agent)
         return built_agent
 
-    seed_token = token_pool.tokens.get(primary_token_id) or token_entries[0]
-    agent = _build_agent_for("main", seed_token)
+    seed_token = (
+        (token_pool.tokens.get(primary_token_id) or token_entries[0])
+        if token_entries
+        else None
+    )
+    agent = _build_agent_for("main", seed_token) if seed_token is not None else None
 
     # Create AgentRunner
     prompt_builder = PromptBuilder(
@@ -696,6 +704,17 @@ async def lifespan(app: FastAPI):
     _channel_manager.set_session_manager_router(_session_manager_router)
 
     async def _run_agent_heartbeat(job: HeartbeatJobDefinition) -> dict[str, Any]:
+        if not token_pool.tokens:
+            return {
+                "assistant_message": "HEARTBEAT_SKIPPED_NO_MODEL",
+                "system_prompt": "heartbeat",
+                "message_history": [],
+                "tool_calls": [],
+                "session_title": "Heartbeat",
+                "session_key": "",
+                "run_id": f"heartbeat-{job.job_id}",
+                "skipped": True,
+            }
         session_manager = _session_manager_router.for_user(job.owner_user_id)
         heartbeat_target = job.target
         if heartbeat_target and heartbeat_target.session_key:
@@ -800,6 +819,8 @@ async def lifespan(app: FastAPI):
             return []
         if ha_runtime_settings.enabled and not ha_runtime_settings.run_agent_heartbeat:
             return []
+        if not token_pool.tokens:
+            return []
         user_ids = await _collect_runtime_user_ids(
             workspace_path,
             db_initialized=db_initialized,
@@ -853,6 +874,8 @@ async def lifespan(app: FastAPI):
             )
         return jobs
 
+    _heartbeat_store = None
+    _heartbeat_runtime = None
     if config.heartbeat.enabled:
         _heartbeat_store = HeartbeatStateStore(
             workspace_path=str(runtime_storage_path(workspace_path, ha_runtime_settings))
@@ -874,14 +897,14 @@ async def lifespan(app: FastAPI):
             )
         )
 
-        async def _heartbeat_loop() -> None:
-            while True:
-                for job in await _build_agent_heartbeat_jobs():
-                    _heartbeat_runtime.register_job(job)
-                for job in _build_channel_heartbeat_jobs():
-                    _heartbeat_runtime.register_job(job)
-                await _heartbeat_runtime.run_once()
-                await asyncio.sleep(config.heartbeat.runtime.tick_seconds)
+    async def _heartbeat_loop() -> None:
+        while _heartbeat_runtime is not None:
+            for job in await _build_agent_heartbeat_jobs():
+                _heartbeat_runtime.register_job(job)
+            for job in _build_channel_heartbeat_jobs():
+                _heartbeat_runtime.register_job(job)
+            await _heartbeat_runtime.run_once()
+            await asyncio.sleep(config.heartbeat.runtime.tick_seconds)
 
     async def _start_heartbeat_loop() -> None:
         global _heartbeat_task
@@ -975,7 +998,10 @@ async def lifespan(app: FastAPI):
     )
     webhook_manager.validate_startup()
     
-    print(f"[AtlasClaw] Agent created with model: {seed_token.provider}/{seed_token.model}")
+    if seed_token is not None:
+        print(f"[AtlasClaw] Agent created with model: {seed_token.provider}/{seed_token.model}")
+    else:
+        print("[AtlasClaw] Agent runner initialized without seed model (awaiting dynamic model configuration)")
 
 
     # Expose config on app.state so routes (e.g. SSO) can access it

@@ -222,14 +222,49 @@ async def test_refresh_tokens_updates_pinned_sessions_and_removes_disabled_token
 
 @pytest.mark.asyncio
 async def test_empty_refreshed_pool_cannot_fall_back_to_seed_agent() -> None:
+    from types import SimpleNamespace
+    from app.atlasclaw.agent.runner_tool.runner_execution_runtime import RunnerExecutionRuntimeMixin
+    from app.atlasclaw.core.token_pool import ModelNotConfiguredError
+
+    entries: list[TokenEntry] = []
+
     async def loader():
-        return []
+        return entries
+
     pool = TokenPool()
     pool.register_token(_token("removed"))
-    policy = DynamicTokenPolicy(pool, token_loader=loader)
-    with pytest.raises(RuntimeError, match="No usable model"):
-        await policy.refresh_tokens()
+    policy = DynamicTokenPolicy(pool, primary_token_id="removed", token_loader=loader)
+    policy.get_or_select_session_token("pinned-session")
+
+    # Refreshing an empty pool must succeed cleanly (so deleting the last model does not crash)
+    # while clearing the pool, primary token, and pinned session state.
+    await policy.refresh_tokens()
     assert not pool.tokens
+    assert policy.primary_token_id is None
+    assert policy.get_session_token("pinned-session") is None
+
+    # Resolving a runtime agent against an empty pool must raise ModelNotConfiguredError
+    # rather than silently falling back to a stale seed agent.
+    runner = SimpleNamespace(
+        agent="stale-seed-agent",
+        agent_id="main",
+        token_policy=policy,
+        agent_pool=AgentInstancePool(),
+        agent_factory=lambda _agent_id, token: token,
+    )
+    with pytest.raises(ModelNotConfiguredError, match="No usable model"):
+        await RunnerExecutionRuntimeMixin._resolve_runtime_agent(
+            runner,
+            "pinned-session",
+            SimpleNamespace(extra={}),
+        )
+
+    # Dynamically adding a token after tokenless startup elects primary_token_id automatically.
+    added = replace(_token("dynamic-token"), priority=50)
+    entries = [added]
+    await policy.refresh_tokens()
+    assert policy.primary_token_id == "dynamic-token"
+    assert policy.get_or_select_session_token("new-session") is added
 
 
 def test_late_old_key_failure_and_quota_cannot_poison_replacement_key(tmp_path) -> None:

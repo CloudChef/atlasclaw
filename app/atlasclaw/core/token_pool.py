@@ -19,6 +19,15 @@ def validate_capabilities(value):
     return value
 
 
+class ModelNotConfiguredError(RuntimeError):
+    """Raised when an agent turn requires an LLM model but zero usable tokens exist."""
+
+    code = "model_not_configured"
+
+    def __init__(self, message: str = "No usable model credentials are configured") -> None:
+        super().__init__(message)
+
+
 @dataclass
 class TokenEntry:
     """Single token endpoint entry."""

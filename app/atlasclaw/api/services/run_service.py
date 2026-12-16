@@ -17,6 +17,7 @@ from ...agent.runner_tool.runner_progress_hooks import PROGRESS_SINK
 from ...auth.models import ANONYMOUS_USER, UserInfo
 from ...core.security_guard import encode_if_untrusted
 from ...core.config import get_config
+from ...core.token_pool import ModelNotConfiguredError
 from ...session.context import SessionKey, TranscriptEntry
 from ..deps_context import APIContext, build_scoped_deps
 
@@ -358,6 +359,8 @@ async def execute_agent_run(
             token = session_model(runner, session_key)
             token_pool = getattr(getattr(runner, "token_policy", None), "token_pool", None)
             token_entries = list(getattr(token_pool, "tokens", {}).values())
+            if token is None and not token_entries and getattr(runner, "agent", None) is None:
+                raise ModelNotConfiguredError()
             vision_context_windows = [
                 int(entry.context_window)
                 for entry in token_entries
@@ -386,7 +389,7 @@ async def execute_agent_run(
                 "_chat_image_inputs": inputs,
                 "_chat_vision_tokens": {key for key, enabled in snapshot.items() if enabled},
             })
-            get_run_or_404(ctx, run_id)["model"] = token.model
+            get_run_or_404(ctx, run_id)["model"] = getattr(token, "model", None) or ""
             get_run_or_404(ctx, run_id)["image_count"] = len(retained)
             if dropped:
                 ctx.sse_manager.push_runtime(run_id, "warning", (
@@ -492,8 +495,28 @@ async def execute_agent_run(
                 elif event.type == "error":
                     encountered_error = True
                     final_error_message = str(event.error or final_error_message or "")
-                    code = str(event.error).split(":", 1)[0]
-                    ctx.sse_manager.push_error(run_id, event.error, code=code if code.startswith(("image_", "model_image_", "attachment_")) else None)
+                    raw_error = str(event.error or "")
+                    code = raw_error.split(":", 1)[0]
+                    pool_empty = not bool(
+                        getattr(
+                            getattr(getattr(runner, "token_policy", None), "token_pool", None),
+                            "tokens",
+                            None,
+                        )
+                    )
+                    error_code = (
+                        "model_not_configured"
+                        if (
+                            "No usable model credentials are configured" in raw_error
+                            or (pool_empty and "No available " in raw_error and "model matches" in raw_error)
+                        )
+                        else (
+                            code
+                            if code.startswith(("image_", "model_image_", "attachment_"))
+                            else None
+                        )
+                    )
+                    ctx.sse_manager.push_error(run_id, event.error, code=error_code)
                 elif event.type == "thinking":
                     ctx.sse_manager.push_thinking(
                         run_id,

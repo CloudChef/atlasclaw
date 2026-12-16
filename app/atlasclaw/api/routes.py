@@ -77,8 +77,25 @@ def create_router() -> APIRouter:
 
     @router.get("/health")
     async def health_check() -> dict[str, Any]:
+        model_ready = False
+        active_model_count = 0
+        try:
+            ctx = get_api_context()
+            runner = getattr(ctx, "agent_runner", None)
+            token_policy = getattr(runner, "token_policy", None)
+            if token_policy is not None:
+                pool_tokens = getattr(getattr(token_policy, "token_pool", None), "tokens", None) or {}
+                active_model_count = len(pool_tokens)
+                model_ready = active_model_count > 0
+            elif getattr(runner, "agent", None) is not None:
+                active_model_count = 1
+                model_ready = True
+        except Exception:  # noqa: BLE001 - health check must stay resilient during early boot
+            pass
         return {
             "status": "healthy",
+            "model_ready": model_ready,
+            "active_model_count": active_model_count,
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
 

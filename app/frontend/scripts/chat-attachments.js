@@ -31,9 +31,13 @@ export function isImageFile(file) {
 /** Translate known attachment error codes, preserving the original message otherwise. */
 export function attachmentErrorMessage(error) {
   const code = error?.code || String(error?.message || error || '').split(':')[0]
-  const key = `chat.images.${code}`
-  const translated = t(key)
-  return translated !== key ? translated : (error?.message || String(error))
+  const imageKey = `chat.images.${code}`
+  const translatedImage = t(imageKey)
+  if (translatedImage !== imageKey) return translatedImage
+  const errorKey = `chat.errors.${code}`
+  const translatedError = t(errorKey)
+  if (translatedError !== errorKey) return translatedError
+  return error?.message || String(error)
 }
 
 /** Backward-compatible alias kept for image-only call sites. */

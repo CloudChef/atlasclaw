@@ -138,6 +138,22 @@ export async function getAgentInfo() {
 }
 
 /**
+ * Get runtime model readiness and whether current user can configure models.
+ * @returns {Promise<{model_ready: boolean, active_model_count: number, can_configure_models: boolean}>}
+ */
+export async function getAgentModelStatus() {
+    const response = await fetch(buildApiUrl('/api/agent/model-status'), {
+        credentials: 'include'
+    });
+
+    if (!response.ok) {
+        throw new Error(`Failed to get agent model status: ${response.status}`);
+    }
+
+    return response.json();
+}
+
+/**
  * List request-visible chat slash capabilities.
  * @returns {Promise<object>} Capability catalog payload
  */

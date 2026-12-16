@@ -174,6 +174,15 @@ async def build_provider_runtime_context(
         except (ProviderSchemaError, ProviderStorageError) as exc:
             raise ProviderHttpRuntimeError("Provider database schema unavailable", status_code=503, code="provider_storage_unavailable") from exc
     host_services.db = provider_db
+    token_policy = getattr(binding_resolver, "token_policy", None) or getattr(
+        api_context.agent_runner, "token_policy", None
+    )
+    pool_tokens = getattr(getattr(token_policy, "token_pool", None), "tokens", None)
+    if isinstance(pool_tokens, dict) and not pool_tokens and callable(getattr(token_policy, "refresh_tokens", None)):
+        try:
+            await token_policy.refresh_tokens()
+        except Exception:  # noqa: BLE001 - resolved again on demand during model calls
+            pass
     admission = ProviderAdmission(
         provider_type=provider_type,
         instance_name=provider_instance,

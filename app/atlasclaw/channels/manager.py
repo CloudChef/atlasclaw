@@ -407,7 +407,13 @@ class ChannelManager:
                     response_text += event.content or ""
                 elif event.type == "error":
                     logger.error(f"[ChannelManager] Agent error: {event.error}")
-                    response_text = f"Processing error: {event.error}"
+                    if "No usable model credentials are configured" in str(event.error or ""):
+                        response_text = (
+                            "Assistant model is not configured yet. "
+                            "Please ask an administrator to configure a model and API token."
+                        )
+                    else:
+                        response_text = f"Processing error: {event.error}"
                     break
             
             logger.info(f"[ChannelManager] Processed {event_count} events, response length: {len(response_text)}")
