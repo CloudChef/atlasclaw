@@ -86,6 +86,17 @@ export function createRouter(routes, options = {}) {
     return strippedPath.startsWith('/') ? strippedPath : `/${strippedPath}`
   }
 
+  function extractRouteSearch(path) {
+    const raw = String(path || '')
+    const queryIndex = raw.indexOf('?')
+    if (queryIndex < 0) {
+      return ''
+    }
+    const hashIndex = raw.indexOf('#', queryIndex)
+    const search = hashIndex >= 0 ? raw.slice(queryIndex, hashIndex) : raw.slice(queryIndex)
+    return search === '?' ? '' : search
+  }
+
   /**
    * Find matching route for given path
    * @param {string} path - URL path to match
@@ -111,6 +122,7 @@ export function createRouter(routes, options = {}) {
    */
   async function loadRoute(path, addHistory = true) {
     const normalizedPath = normalizeRoutePath(path)
+    const searchPart = extractRouteSearch(path)
     const { route, params } = findRoute(normalizedPath)
 
     if (!route) {
@@ -148,6 +160,14 @@ export function createRouter(routes, options = {}) {
       contentContainer.innerHTML = ''
     }
 
+    // Update browser history before mount so page modules see the target URL and query string
+    const browserPath = buildAppUrl(normalizedPath)
+    const browserUrl = `${browserPath}${searchPart}`
+    const currentBrowserUrl = `${window.location.pathname}${window.location.search || ''}`
+    if (addHistory && currentBrowserUrl !== browserUrl) {
+      window.history.pushState({ path: normalizedPath }, '', browserUrl)
+    }
+
     // Load page module via dynamic import
     try {
       const pageModule = await route.loader()
@@ -155,7 +175,7 @@ export function createRouter(routes, options = {}) {
       // Mount new page
       if (pageModule && typeof pageModule.mount === 'function') {
         currentPage = pageModule
-        await pageModule.mount(contentContainer, { params, route })
+        await pageModule.mount(contentContainer, { params, route, search: searchPart })
       } else {
         console.warn('[Router] Page module missing mount function:', normalizedPath)
       }
@@ -164,12 +184,6 @@ export function createRouter(routes, options = {}) {
       if (contentContainer) {
         contentContainer.innerHTML = `<div class="error-message">Failed to load page</div>`
       }
-    }
-
-    // Update browser history
-    const browserPath = buildAppUrl(normalizedPath)
-    if (addHistory && window.location.pathname !== browserPath) {
-      window.history.pushState({ path: normalizedPath }, '', browserPath)
     }
 
     // Call after route hook
@@ -189,10 +203,11 @@ export function createRouter(routes, options = {}) {
    */
   function navigate(path, { replace = false } = {}) {
     const normalizedPath = normalizeRoutePath(path)
+    const searchPart = extractRouteSearch(path)
     if (replace) {
-      window.history.replaceState({ path: normalizedPath }, '', buildAppUrl(normalizedPath))
+      window.history.replaceState({ path: normalizedPath }, '', `${buildAppUrl(normalizedPath)}${searchPart}`)
     }
-    loadRoute(normalizedPath, !replace)
+    loadRoute(path, !replace)
   }
 
   /**
@@ -200,8 +215,8 @@ export function createRouter(routes, options = {}) {
    * @param {PopStateEvent} event
    */
   function handlePopState(event) {
-    const path = normalizeRoutePath(window.location.pathname)
-    loadRoute(path, false)
+    const target = `${window.location.pathname}${window.location.search || ''}`
+    loadRoute(target, false)
   }
 
   /**
@@ -212,8 +227,8 @@ export function createRouter(routes, options = {}) {
     window.addEventListener('popstate', handlePopState)
 
     // Handle current URL on initial load
-    const initialPath = normalizeRoutePath(window.location.pathname)
-    loadRoute(initialPath, false)
+    const initialTarget = `${window.location.pathname}${window.location.search || ''}`
+    loadRoute(initialTarget, false)
   }
 
   /**

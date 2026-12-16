@@ -57,6 +57,8 @@ async def test_opencode_catalog_model_discovery_and_session_header(monkeypatch):
     catalog = await routes.get_providers()
     assert catalog["opencode"]["base_url"] == "https://opencode.ai/zen/go/v1"
     assert catalog["opencode"]["api_type"] == "openai"
+    assert "deepseek-v4.1-flash" in catalog["opencode"]["models"]
+    assert "kimi-k3.1-pro" in catalog["opencode"]["models"]
     assert BUILTIN_PROVIDERS["opencode"].env_key == "OPENCODE_API_KEY"
 
     requested = []
@@ -74,7 +76,11 @@ async def test_opencode_catalog_model_discovery_and_session_header(monkeypatch):
         async def get(self, url, **kwargs):
             requested.append((url, kwargs["headers"]))
             return SimpleNamespace(status_code=200, json=lambda: {
-                "data": [{"id": "kimi-k3.1-pro"}, {"id": "deepseek-v4.1-flash"}],
+                "data": [
+                    {"id": "kimi-k3.1-pro", "type": "chat"},
+                    {"id": "deepseek-v4.1-flash", "type": "chat"},
+                    {"id": "text-embedding-3-small", "type": "embedding"},
+                ],
             })
 
     monkeypatch.setattr(routes.httpx, "AsyncClient", Client)
@@ -85,6 +91,14 @@ async def test_opencode_catalog_model_discovery_and_session_header(monkeypatch):
     assert requested == [("https://opencode.ai/zen/go/v1/models", {
         "Authorization": "Bearer test-key",
     })]
+
+    # Anonymous fetch before entering API key also works for OpenCode's public /models catalog
+    requested.clear()
+    anon_result = await routes.fetch_provider_models(routes.FetchModelsRequest(
+        provider="opencode", api_key="",
+    ))
+    assert anon_result == {"models": ["deepseek-v4.1-flash", "kimi-k3.1-pro"], "source": "api"}
+    assert requested == [("https://opencode.ai/zen/go/v1/models", {})]
 
     # Trace hook injects a stable per-session x-opencode-session for OpenCode targets only
     oc_client = create_traced_http_client("opencode")

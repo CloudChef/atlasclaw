@@ -397,10 +397,13 @@ const PAGE_HTML = `
           <input type="hidden" id="modelDescription" value="">
         </div>
 
+        <div id="modelVerifyStatus" class="model-verify-status" aria-live="polite" hidden></div>
+
         <!-- Form Actions -->
         <div class="form-actions">
-          <button class="btn-cancel" id="btnFormCancel" data-i18n="model.cancel">CANCEL</button>
-          <button class="btn-primary btn-save-config" id="btnFormSave" data-i18n="model.saveConfig">Save Model Configuration →</button>
+          <button type="button" class="btn-cancel" id="btnFormCancel" data-i18n="model.cancel">CANCEL</button>
+          <button type="button" class="btn-secondary btn-test-connection" id="btnTestConnection" data-i18n="model.testConnection">Test Connection</button>
+          <button type="button" class="btn-primary btn-save-config" id="btnFormSave" data-i18n="model.saveConfig">Save Model Configuration →</button>
         </div>
       </div>
     </div>
@@ -506,6 +509,19 @@ async function deleteModelConfigApi(id) {
     throw new Error(err.detail || `HTTP ${res.status}`)
   }
   return true
+}
+
+async function verifyModelConfigApi(data) {
+  const res = await fetch(buildApiUrl('/api/model-configs/verify'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data)
+  })
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}))
+    throw new Error(err.detail || `HTTP ${res.status}`)
+  }
+  return await res.json()
 }
 
 // ========== Provider Data ==========
@@ -792,6 +808,13 @@ function renderModelConfigs(configs) {
     const sourceName = config.source === 'config_file'
       ? translateIfExists('model.sourceConfigFile') || 'Configuration file'
       : translateIfExists('model.sourceDatabase') || 'Database'
+    const isUnbound = config.credential_status === 'unbound'
+    const statusDotClass = isUnbound
+      ? 'status-unbound'
+      : (config.is_active ? 'status-active' : 'status-inactive')
+    const statusText = isUnbound
+      ? (translateIfExists('model.tokenUnbound') || 'Token unbound')
+      : (config.is_active ? (t('model.active') || 'Active') : (t('model.inactive') || 'Inactive'))
     return `
     <tr class="model-row" data-id="${escapeHtml(config.id)}" data-read-only="${readOnly}">
       <td class="model-identity-cell">
@@ -801,8 +824,8 @@ function renderModelConfigs(configs) {
         </div>
       </td>
       <td>
-        <span class="status-dot ${config.is_active ? 'status-active' : 'status-inactive'}"></span>
-        ${config.is_active ? (t('model.active') || 'Active') : (t('model.inactive') || 'Inactive')}
+        <span class="status-dot ${statusDotClass}"></span>
+        ${escapeHtml(statusText)}
       </td>
       <td>${escapeHtml(providerName)}</td>
       <td>${formatModelLimit(config, 'context_window', 128000)}</td>
@@ -1080,8 +1103,9 @@ function resetFormData() {
 
   syncProviderEndpoint('', { preserveCurrent: false })
 
-  // Hide API Key required indicator
+  // Hide API Key required indicator and clear verification status
   updateApiKeyRequired('')
+  clearVerifyStatus()
 }
 
 function fillFormData(config) {
@@ -1118,7 +1142,7 @@ function fillFormData(config) {
 
   // Update model ID dropdown based on provider
   updateModelIdOptions(config.provider || '', config.model_id || '')
-
+  clearVerifyStatus()
 }
 
 function syncProviderEndpoint(provider, { preserveCurrent = false } = {}) {
@@ -1187,8 +1211,14 @@ async function saveModelConfig() {
     return
   }
   if (!editingModelId) data.name = generateUuid()
-  // API Key validation - required for cloud providers
-  if (!NO_API_KEY_PROVIDERS.includes(data.provider) && !data.api_key && !existingConfig?.api_key_masked) {
+  // API Key validation - required when activating cloud providers; inactive draft models may be saved unbound
+  if (
+    data.is_active &&
+    !NO_API_KEY_PROVIDERS.includes(data.provider) &&
+    !data.api_key &&
+    !existingConfig?.api_key_masked &&
+    !existingConfig?.has_api_key
+  ) {
     showToast(t('model.apiKeyRequired') || 'API Key is required for this provider', 'error')
     return
   }
@@ -1207,7 +1237,85 @@ async function saveModelConfig() {
   }
 }
 
-// ========== Delete Dialog ==========
+function clearVerifyStatus() {
+  const statusEl = containerRef?.querySelector('#modelVerifyStatus')
+  if (!statusEl) return
+  statusEl.hidden = true
+  statusEl.className = 'model-verify-status'
+  statusEl.textContent = ''
+}
+
+function setVerifyStatus(kind, message) {
+  const statusEl = containerRef?.querySelector('#modelVerifyStatus')
+  if (!statusEl) return
+  statusEl.hidden = false
+  statusEl.className = `model-verify-status is-${kind}`
+  statusEl.textContent = message
+}
+
+async function testModelConnection() {
+  const modelIdSelect = containerRef?.querySelector('#modelModelId')
+  const modelIdCustom = containerRef?.querySelector('#modelModelIdCustom')
+  const existingConfig = modelConfigs.find(config => config.id === editingModelId)
+  const provider = containerRef?.querySelector('#modelProvider')?.value?.trim()
+  const modelId = (modelIdSelect?.value === '__custom__'
+    ? modelIdCustom?.value?.trim()
+    : modelIdSelect?.value?.trim())
+  const baseUrl = containerRef?.querySelector('#modelBaseUrl')?.value?.trim() || null
+  const apiKey = containerRef?.querySelector('#modelApiKey')?.value?.trim() || null
+  const apiType = containerRef?.querySelector('#modelApiType')?.value || 'openai'
+
+  if (!provider) {
+    showToast(t('model.providerRequired'), 'error')
+    return
+  }
+  if (!modelId || modelId === '__custom__' || modelId === '__loading__') {
+    showToast(t('model.modelIdRequired'), 'error')
+    return
+  }
+  if (!NO_API_KEY_PROVIDERS.includes(provider) && !apiKey && !existingConfig?.api_key_masked && !existingConfig?.has_api_key) {
+    showToast(t('model.apiKeyRequired') || 'API Key is required for this provider', 'error')
+    return
+  }
+
+  const btnTest = containerRef?.querySelector('#btnTestConnection')
+  const originalLabel = btnTest?.textContent
+  if (btnTest) {
+    btnTest.disabled = true
+    btnTest.textContent = translateIfExists('model.testingConnection') || 'Testing...'
+  }
+  clearVerifyStatus()
+
+  try {
+    const result = await verifyModelConfigApi({
+      model_config_id: editingModelId || null,
+      provider,
+      model_id: modelId,
+      base_url: baseUrl,
+      api_key: apiKey,
+      api_type: apiType
+    })
+    if (!mounted || !containerRef) return
+    if (result?.ok) {
+      const successText = `${t('model.connectionSuccess') || 'Connection successful!'} (${result.latency_ms || 0} ms)`
+      setVerifyStatus('success', successText)
+      showToast(successText, 'success')
+    } else {
+      const failReason = result?.detail || (t('model.connectionFailed') || 'Connection failed')
+      setVerifyStatus('error', failReason)
+      showToast(failReason, 'error')
+    }
+  } catch (error) {
+    if (!mounted || !containerRef) return
+    setVerifyStatus('error', error.message)
+    showToast(error.message, 'error')
+  } finally {
+    if (btnTest && btnTest.isConnected) {
+      btnTest.disabled = false
+      btnTest.textContent = originalLabel || t('model.testConnection') || 'Test Connection'
+    }
+  }
+}
 
 function showDeleteConfirm(id) {
   pendingDeleteId = id
@@ -1302,6 +1410,14 @@ function bindEvents() {
     eventListeners.push({ el: btnCancel, type: 'click', handler })
   }
 
+  // Test connection button (form view)
+  const btnTest = containerRef?.querySelector('#btnTestConnection')
+  if (btnTest) {
+    const handler = () => testModelConnection()
+    btnTest.addEventListener('click', handler)
+    eventListeners.push({ el: btnTest, type: 'click', handler })
+  }
+
   // Save button (form view)
   const btnSave = containerRef?.querySelector('#btnFormSave')
   if (btnSave) {
@@ -1338,12 +1454,18 @@ function bindEvents() {
       // Update model ID options for the selected provider
       updateModelIdOptions(e.target.value, '')
 
-      // Auto-fetch models if API key already exists
+      // Auto-fetch models if API key already exists or provider publishes a public model catalog
       const provider = e.target.value
       const apiKey = containerRef?.querySelector('#modelApiKey')?.value?.trim()
-      if (provider && provider !== 'custom' && apiKey && apiKey.length >= 8) {
+      const hasPublicCatalog = provider === 'opencode' || provider === 'openrouter'
+      if (provider && provider !== 'custom' && ((apiKey && apiKey.length >= 8) || hasPublicCatalog)) {
         // Auto-fetch with slight delay to let UI update first
-        setTimeout(() => fetchModelsFromProvider(true), 200)
+        setTimeout(() => {
+          if (!mounted || !containerRef) return
+          const currentSelect = containerRef.querySelector('#modelModelId')
+          if (currentSelect?.value === '__custom__') return
+          fetchModelsFromProvider(true)
+        }, 200)
       }
     }
     providerSelect.addEventListener('change', handler)
@@ -1442,7 +1564,7 @@ function unloadPageCSS() {
  * @param {HTMLElement} container - Page content container
  * @param {{ params: Object, route: Object }} context - Route context
  */
-export async function mount(container, { params, route } = {}) {
+export async function mount(container, { params, route, search } = {}) {
   const generation = ++pageGeneration
   mounted = true
   containerRef = container
@@ -1476,6 +1598,15 @@ export async function mount(container, { params, route } = {}) {
 
   // Bind all events
   bindEvents()
+
+  // Auto-open creation form when routed from unconfigured chat empty-state CTA
+  const effectiveSearch = String(search ?? (typeof window !== 'undefined' ? window.location?.search : '') ?? '')
+  if (effectiveSearch.includes('setup=first')) {
+    openCreateModal()
+    if (typeof window !== 'undefined' && window.location?.search?.includes('setup=first') && window.history?.replaceState) {
+      window.history.replaceState(window.history.state, '', window.location.pathname)
+    }
+  }
 
   mounted = true
 }

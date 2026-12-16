@@ -439,7 +439,7 @@ class ModelConfigModel(Base):
     provider: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
     model_id: Mapped[str] = mapped_column(String(200), nullable=False)
     base_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
-    api_key: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    api_key: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     api_type: Mapped[str] = mapped_column(String(20), default="openai", nullable=False)
 
     # Model parameters

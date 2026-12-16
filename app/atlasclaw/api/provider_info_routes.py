@@ -9,12 +9,14 @@ import logging
 from typing import Any
 
 import httpx
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel as PydanticBaseModel
 
 from app.atlasclaw.auth.guards import (
     AuthorizationContext,
+    ensure_any_permission,
     filter_provider_instances_for_authz,
+    get_authorization_context,
     get_optional_authorization_context,
     has_permission,
 )
@@ -44,8 +46,23 @@ _SENSITIVE_CONFIG_KEY_FRAGMENTS = frozenset(
 
 
 @router.get("/providers")
-async def get_providers():
+async def get_providers(
+    authz: AuthorizationContext = Depends(get_authorization_context),
+):
     """Return available providers and builtin model presets."""
+    if isinstance(authz, AuthorizationContext):
+        ensure_any_permission(
+            authz,
+            (
+                "model_configs.view",
+                "model_configs.create",
+                "model_configs.edit",
+                "tokens.view",
+                "tokens.create",
+                "tokens.edit",
+            ),
+            detail="Missing permission: model_configs.view",
+        )
     from app.atlasclaw.models.providers import BUILTIN_PROVIDERS, PROVIDER_MODELS
 
     result = {}
@@ -58,6 +75,9 @@ async def get_providers():
     return result
 
 
+_PUBLIC_MODEL_CATALOG_PROVIDERS = frozenset({"opencode", "openrouter"})
+
+
 class FetchModelsRequest(PydanticBaseModel):
     """Request body for fetching models from a provider."""
 
@@ -67,8 +87,22 @@ class FetchModelsRequest(PydanticBaseModel):
 
 
 @router.post("/providers/fetch-models")
-async def fetch_provider_models(body: FetchModelsRequest):
+async def fetch_provider_models(
+    body: FetchModelsRequest,
+    authz: AuthorizationContext = Depends(get_authorization_context),
+):
     """Fetch provider models from upstream API, fallback to builtin presets on failures."""
+    if isinstance(authz, AuthorizationContext):
+        ensure_any_permission(
+            authz,
+            (
+                "model_configs.create",
+                "model_configs.edit",
+                "tokens.create",
+                "tokens.edit",
+            ),
+            detail="Missing permission: model_configs.create or model_configs.edit",
+        )
     from app.atlasclaw.models.providers import BUILTIN_PROVIDERS, PROVIDER_MODELS
 
     preset = BUILTIN_PROVIDERS.get(body.provider)
@@ -76,10 +110,11 @@ async def fetch_provider_models(body: FetchModelsRequest):
         return {"models": PROVIDER_MODELS.get(body.provider, []), "source": "preset"}
 
     base_url = preset.base_url
-    api_key = body.api_key
+    api_key = (body.api_key or "").strip()
     api_type = preset.api_type
+    allows_anonymous_catalog = body.provider in _PUBLIC_MODEL_CATALOG_PROVIDERS
 
-    if not api_key or (not base_url and api_type != "google"):
+    if (not api_key and not allows_anonymous_catalog) or (not base_url and api_type != "google"):
         return {"models": PROVIDER_MODELS.get(body.provider, []), "source": "preset"}
 
     try:
@@ -96,7 +131,8 @@ async def fetch_provider_models(body: FetchModelsRequest):
             headers = {"x-goog-api-key": api_key}
             url = "https://generativelanguage.googleapis.com/v1beta/models"
         else:
-            headers = {"Authorization": f"Bearer {api_key}"}
+            if api_key:
+                headers = {"Authorization": f"Bearer {api_key}"}
             clean_url = base_url.rstrip("/")
             if clean_url.endswith("/v1"):
                 url = f"{clean_url}/models"
@@ -125,6 +161,8 @@ async def fetch_provider_models(body: FetchModelsRequest):
                     model_ids.append(name)
         else:
             for model in data.get("data", []):
+                if str(model.get("type") or "").strip().lower() == "embedding":
+                    continue
                 model_id = model.get("id", "")
                 if model_id:
                     model_ids.append(model_id)

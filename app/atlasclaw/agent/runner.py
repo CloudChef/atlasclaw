@@ -58,8 +58,8 @@ class AgentRunner(RunnerExecutionMixin, RunnerToolGateMixin, RunnerToolEvidenceM
 
     def __init__(
         self,
-        agent: Any,  # pydantic_ai.Agent
-        session_manager: "SessionManager",
+        agent: Optional[Any] = None,  # pydantic_ai.Agent (optional when dynamically resolved)
+        session_manager: Optional["SessionManager"] = None,
         prompt_builder: Optional[PromptBuilder] = None,
         compaction: Optional[CompactionPipeline] = None,
         hook_system: Optional["HookSystem"] = None,

@@ -398,6 +398,10 @@
   background: var(--color-neutral-300);
 }
 
+.status-unbound {
+  background: #f59e0b;
+}
+
 /* Actions */
 .model-actions-cell {
   display: flex;
@@ -868,6 +872,26 @@
 }
 
 /* Form Actions */
+.model-verify-status {
+  margin-top: 20px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.model-verify-status.is-success {
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #065f46;
+}
+
+.model-verify-status.is-error {
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #991b1b;
+}
+
 .form-section-card .form-actions {
   display: flex;
   align-items: center;

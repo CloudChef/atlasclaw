@@ -2,11 +2,11 @@
  *  Copyright 2026  Qianyun, Inc., www.cloudchef.io, All rights reserved.
  */
 
-import { resolveEmbedContext } from '../api-client.js?v=32'
+import { resolveEmbedContext } from '../api-client.js?v=33'
 import { EmbedContextBridge } from './context-bridge.js?v=36'
 import { EmbedContextStore } from './context-store.js?v=35'
 import { renderObjectContextBar } from './components/object-context-bar.js?v=2'
-import { renderContextObjectActions } from '../chat-ui.js?v=51'
+import { renderContextObjectActions } from '../chat-ui.js?v=52'
 
 export const EMBED_CONTEXT_RESOLVE_DEBOUNCE_MS = 500
 

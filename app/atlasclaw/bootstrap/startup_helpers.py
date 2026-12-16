@@ -189,6 +189,42 @@ def _provider_allows_empty_api_key(provider: str) -> bool:
     return preset is not None and not preset.env_key
 
 
+_PLACEHOLDER_API_KEYS = frozenset(
+    {
+        "your_api_key_here",
+        "your-api-key-here",
+        "your_api_key",
+        "your-api-key",
+        "your_llm_api_key",
+        "your-llm-api-key",
+        "<your_api_key>",
+        "<api_key>",
+        "replace_me",
+        "replace-me",
+        "replace_with_your_api_key",
+        "change_me",
+        "change-me",
+        "changeme",
+        "todo",
+        "xxx",
+        "sk-xxx",
+        "sk-xxxx",
+        "sk-your-api-key",
+    }
+)
+_UNRESOLVED_ENV_RE = re.compile(r"^\$\{[^}]+\}$")
+
+
+def is_placeholder_api_key(value: Optional[str]) -> bool:
+    """Return True when an API key value is a template placeholder or unexpanded ${ENV}."""
+    stripped = str(value or "").strip()
+    if not stripped:
+        return False
+    if _UNRESOLVED_ENV_RE.fullmatch(stripped):
+        return True
+    return stripped.lower() in _PLACEHOLDER_API_KEYS
+
+
 def _missing_token_fields(token: TokenEntry) -> tuple[str, ...]:
     """Return missing runtime fields under the provider-aware token contract."""
 
@@ -200,7 +236,8 @@ def _missing_token_fields(token: TokenEntry) -> tuple[str, ...]:
     if token.api_type != "google":
         values["base_url"] = str(token.base_url or "").strip()
     if not _provider_allows_empty_api_key(token.provider):
-        values["api_key"] = str(token.api_key or "").strip()
+        raw_api_key = str(token.api_key or "").strip()
+        values["api_key"] = "" if is_placeholder_api_key(raw_api_key) else raw_api_key
     return tuple(name for name, value in values.items() if not value)
 
 
@@ -235,6 +272,8 @@ def build_token_entries(config, *, include_unusable: bool = False) -> tuple[list
         base_url = expand_env_value(token_cfg.base_url).strip()
         raw_api_key = str(token_cfg.api_key or "").strip()
         api_key = expand_env_value(raw_api_key).strip()
+        if _provider_allows_empty_api_key(provider) and is_placeholder_api_key(api_key):
+            api_key = ""
         candidate = TokenEntry(
             token_id=token_id,
             provider=provider,
@@ -275,11 +314,20 @@ def build_token_entries(config, *, include_unusable: bool = False) -> tuple[list
 
     if config.model.tokens:
         # Database-backed token configuration is loaded after this helper.
-        # Returning an empty JSON set preserves that fallback while main keeps
-        # the authoritative "no usable tokens" startup check after merging.
+        # Returning an empty JSON set preserves that fallback while main allows
+        # tokenless startup if all sources remain empty.
         return [], None
 
-    model_name = config.model.primary
+    providers_map = getattr(config.model, "providers", None) or {}
+    model_fields_set = getattr(config.model, "model_fields_set", None)
+    model_name = str(getattr(config.model, "primary", "") or "").strip()
+    has_explicit_primary = (
+        "primary" in model_fields_set
+        if isinstance(model_fields_set, set)
+        else bool(model_name and model_name != "main")
+    )
+    if not providers_map and not has_explicit_primary:
+        return [], None
     if "/" in model_name:
         provider, model = model_name.split("/", 1)
     else:

@@ -10,7 +10,11 @@ from typing import Any, Optional
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request, status
 
 from ..auth.models import ANONYMOUS_USER, UserInfo
-from ..auth.guards import AuthorizationContext, get_optional_authorization_context
+from ..auth.guards import (
+    AuthorizationContext,
+    get_optional_authorization_context,
+    has_permission,
+)
 from ..agent.runner_tool.runner_execution_payload import build_no_runtime_capability_answer
 from ..agent.selected_capability import SELECTED_CAPABILITY_KEY
 from ..session.context import SessionKey
@@ -131,8 +135,73 @@ def _get_owned_run_or_404(ctx: APIContext, run_id: str, auth_user: UserInfo) -> 
     return run_info
 
 
+async def _resolve_runner_model_readiness(
+    ctx: APIContext,
+    *,
+    agent_id: str = "main",
+    refresh: bool = True,
+) -> tuple[bool, int]:
+    """Return (model_ready, active_model_count) for the target runtime agent runner."""
+    runner = None
+    if ctx.agent_runners:
+        runner = ctx.agent_runners.get(agent_id) or ctx.agent_runners.get("main")
+    if runner is None:
+        runner = ctx.agent_runner
+    if runner is None:
+        return False, 0
+
+    token_policy = getattr(runner, "token_policy", None)
+    if token_policy is not None:
+        if refresh and callable(getattr(token_policy, "refresh_tokens", None)):
+            try:
+                await token_policy.refresh_tokens()
+            except Exception:  # noqa: BLE001
+                pass
+        pool_tokens = getattr(getattr(token_policy, "token_pool", None), "tokens", None) or {}
+        count = len(pool_tokens)
+        return count > 0, count
+    if getattr(runner, "agent", None) is not None:
+        return True, 1
+    return False, 0
+
+
 def register_agent_routes(router: APIRouter) -> None:
     """Register chat-agent run and run-status routes on the shared API router."""
+
+    @router.get("/agent/model-status")
+    async def get_agent_model_status(
+        request_obj: Request,
+        ctx: APIContext = Depends(get_api_context),
+    ) -> dict[str, Any]:
+        user_info: UserInfo = getattr(request_obj.state, "user_info", ANONYMOUS_USER)
+        auth_cfg = getattr(getattr(request_obj.app.state, "config", None), "auth", None)
+        auth_enabled = bool(auth_cfg and getattr(auth_cfg, "enabled", True))
+        can_configure_models = False
+        if user_info.user_id != "anonymous":
+            try:
+                authz = await get_optional_authorization_context(request_obj)
+            except Exception:  # noqa: BLE001
+                authz = None
+            if authz is not None:
+                can_configure_models = bool(
+                    authz.is_admin
+                    or has_permission(authz, "model_configs.create")
+                    or has_permission(authz, "model_configs.edit")
+                )
+            elif not auth_enabled:
+                can_configure_models = True
+        elif not auth_enabled:
+            can_configure_models = True
+
+        model_ready, active_model_count = await _resolve_runner_model_readiness(
+            ctx,
+            refresh=True,
+        )
+        return {
+            "model_ready": model_ready,
+            "active_model_count": active_model_count,
+            "can_configure_models": can_configure_models,
+        }
 
     @router.get("/agent/capabilities")
     async def list_agent_capabilities(
@@ -379,6 +448,26 @@ def register_agent_routes(router: APIRouter) -> None:
                 **(request_context or {}),
                 "_provider_permissions": user_provider_permissions,
             }
+        if request.model and str(request.model).strip():
+            request_context = {
+                **(request_context or {}),
+                "model": str(request.model).strip(),
+            }
+
+        target_agent_id = SessionKey.from_string(request.session_key).agent_id or "main"
+        model_ready, _ = await _resolve_runner_model_readiness(
+            ctx,
+            agent_id=target_agent_id,
+            refresh=True,
+        )
+        if not model_ready:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail={
+                    "code": "model_not_configured",
+                    "message": "No active model is configured. Please configure a model and API token first.",
+                },
+            )
 
         init_run(ctx, run_id, request.session_key, safe_message, request.timeout_seconds)
 
