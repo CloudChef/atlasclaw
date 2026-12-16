@@ -262,6 +262,55 @@ async def test_declared_additive_add_column_upgrade(db_manager, tmp_path):
         "id": 2, "owner_id": "owner", "description": "added", "instance_namespace": second.namespace_for("items")
     }
 
+    # Step 2 -> 3: additive create_table + create_index migration
+    manifest["schema_version"] = 3
+    manifest["resources"].append({
+        "name": "report_audit",
+        "table": "report_audit",
+        "scope": "tenant",
+        "tenant_field": "tenant_id",
+        "operations": {
+            "read": "audit.view",
+            "create": "@provider_user",
+            "update": "audit.view",
+            "delete": "audit.view",
+        },
+        "sortable": ["created_at", "id"],
+    })
+    manifest["migrations"].append({
+        "from_version": 2,
+        "to_version": 3,
+        "operations": [
+            {"op": "create_table", "resource": "report_audit"},
+            {"op": "create_index", "resource": "report_audit", "name": "ix_report_audit_created", "columns": ["created_at"]},
+        ],
+    })
+    third_model = (
+        upgraded_model.rstrip()
+        + "\nTABLES['report_audit']=Table('report_audit',m,"
+          "Column('id',String(64),primary_key=True),"
+          "Column('tenant_id',String(64),nullable=False),"
+          "Column('action',String(64),nullable=False),"
+          "Column('created_at',String(64),nullable=False))\n"
+    )
+    (root / "dbschema.json").write_text(json.dumps(manifest), encoding="utf8")
+    (root / "models.py").write_text(third_model, encoding="utf8")
+    third_schema = load_provider_schema(root)
+    writer = ProviderDatabase(db_manager, third_schema, "upgrade_demo", "one", "normal_user", "tenant-1",
+                              allowed_operations=("@provider_user",))
+    await writer.initialize()
+    await writer.create("report_audit", {"id": "ev-1", "action": "document.upload", "created_at": "2026-12-16T04:00:00Z"})
+    with pytest.raises(PermissionError):
+        await writer.query("report_audit")
+
+    admin_reader = ProviderDatabase(db_manager, third_schema, "upgrade_demo", "one", "admin_user", "tenant-1",
+                                    is_admin=True)
+    await admin_reader.initialize(verify_only=True)
+    queried = await admin_reader.query("report_audit")
+    assert queried["total"] == 1
+    assert queried["items"][0]["id"] == "ev-1"
+    assert queried["items"][0]["action"] == "document.upload"
+
 
 @pytest.mark.asyncio
 async def test_shared_alias_isolated_without_trusted_group_and_table_metadata_is_preserved(db_manager, tmp_path):
