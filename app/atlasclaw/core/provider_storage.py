@@ -780,7 +780,9 @@ class ProviderDatabase:
                     resource = str(operation.get("resource") or "")
                     _, table = self._resource(resource)
                     op = operation.get("op")
-                    if op == "add_column":
+                    if op == "create_table":
+                        await connection.run_sync(lambda conn, t=table: t.create(conn, checkfirst=True))
+                    elif op == "add_column":
                         name = str(operation.get("column") or "")
                         column = table.c.get(name)
                         if column is None or column.primary_key or column.foreign_keys:
