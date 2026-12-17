@@ -137,6 +137,10 @@ project-root/
 
 ## Quick Start
 
+> **Full Step-by-Step Quick Start Guides (Zero-to-Conversation)**:
+> - [Quick Start Guide (English)](docs/QUICKSTART.md) — Deploy from scratch (Docker, Enterprise MySQL, or Linux `systemd`), start without pre-binding any LLM token, and configure models dynamically in the Web UI.
+> - [快速开始指南 (简体中文)](docs/QUICKSTART_CN.md) — 从零部署与无 Token 启动完整操作手册（支持 Web UI 动态配置模型、连通性测试与免重启热生效）。
+
 ### Requirements
 
 - Python 3.11+
@@ -160,7 +164,20 @@ pip install -r requirements-dev.txt
 
 ### Configure Environment
 
-AtlasClaw uses `atlasclaw.json` for configuration. Create a configuration file in the project root:
+AtlasClaw uses `atlasclaw.json` for configuration. Pre-configuring an LLM in `atlasclaw.json` is **optional** — AtlasClaw can start with `"model": {"tokens": []}` so administrators can configure models and API tokens dynamically in the Web UI (`#/models`) without restarting.
+
+Minimal configuration file in the project root (zero-token startup):
+
+```json
+{
+  "providers_root": "../atlasclaw-providers/providers",
+  "model": {
+    "tokens": []
+  }
+}
+```
+
+Or pre-configure a model directly in `atlasclaw.json`:
 
 ```json
 {
@@ -276,6 +293,7 @@ If you are integrating AtlasClaw into a host service, start by wiring the API la
 
 ## Further Reading
 
+- [Quick Start Guide (English)](docs/QUICKSTART.md) | [快速开始指南 (简体中文)](docs/QUICKSTART_CN.md)
 - [Architecture Concepts](docs/ARCHITECTURE.MD)
 - [Tooling Documentation](docs/UNIFIED_PROVIDER_TOOL_CONTRACT.md)
 - [Channel Documentation](docs/CHANNEL-GUIDE.MD)
