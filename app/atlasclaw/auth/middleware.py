@@ -124,15 +124,30 @@ class AuthMiddleware(BaseHTTPMiddleware):
             request.state.user_info = ANONYMOUS_USER
             return await call_next(request)
 
-        atlas_credential = self._extract_atlas_token(request)
+        provider_name = self._current_provider_name()
+
+        # Login, callback, and logout routes are public across all auth providers
+        # and must never be blocked by stale or expired auth cookies/headers.
+        if request.url.path in _SSO_PATHS or request.url.path in _HOST_COOKIE_PUBLIC_PATHS:
+            if provider_name == "none":
+                try:
+                    request.state.user_info = await self._strategy.resolve_user("")
+                except Exception:
+                    request.state.user_info = ANONYMOUS_USER
+            else:
+                request.state.user_info = ANONYMOUS_USER
+            return await call_next(request)
+
+        atlas_credential, credential_source = self._extract_atlas_token_with_source(request)
         if is_user_access_token(atlas_credential):
             user_info = await self._authenticate_user_access_token(atlas_credential)
             if user_info is None:
-                return self._auth_failed_response(request)
+                return self._auth_failed_response(
+                    request,
+                    clear_atlas_cookie=(credential_source == "cookie"),
+                )
             request.state.user_info = user_info
             return await call_next(request)
-
-        provider_name = self._current_provider_name()
 
         if provider_name == "none":
             try:
@@ -143,30 +158,30 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
         # Host cookie mode: support both local AtlasClaw admin JWT sessions
         # and embedded host cookie auth.
-        # AtlasClaw JWT is checked first so backend management login remains available.
+        # AtlasClaw JWT is checked first so backend management login remains available;
+        # if an ambient browser JWT cookie has expired, fall back to host cookie auth
+        # and purge the stale AtlasClaw JWT cookie instead of deadlocking the browser.
         if provider_name == "host_cookie":
-            atlas_token = self._extract_atlas_token(request)
-            if atlas_token:
+            stale_atlas_cookie = False
+            if atlas_credential:
                 try:
                     payload = verify_atlas_token(
-                        token=atlas_token,
+                        token=atlas_credential,
                         secret_key=self._atlas_secret,
                         issuer=self._atlas_issuer,
                     )
                 except AuthenticationError as exc:
                     logger.debug("Atlas token verification failed in host_cookie mode: %s", exc)
-                    return self._auth_failed_response(request)
-
-                request.state.user_info = self._build_user_info_from_payload(
-                    payload,
-                    atlas_token,
-                )
-                response = await call_next(request)
-                return self._renew_local_jwt_response(request, response, payload)
-
-            if request.url.path in _HOST_COOKIE_PUBLIC_PATHS:
-                request.state.user_info = ANONYMOUS_USER
-                return await call_next(request)
+                    if credential_source != "cookie":
+                        return self._auth_failed_response(request)
+                    stale_atlas_cookie = True
+                else:
+                    request.state.user_info = self._build_user_info_from_payload(
+                        payload,
+                        atlas_credential,
+                    )
+                    response = await call_next(request)
+                    return self._renew_local_jwt_response(request, response, payload)
 
             from app.atlasclaw.auth.providers.host_cookie import HostCookieAuthProvider
             cookies = dict(request.cookies)
@@ -186,35 +201,40 @@ class AuthMiddleware(BaseHTTPMiddleware):
                     extra={**auth_result.extra, **provider_cookie_context},
                     auth_type="cookie",
                 )
-                return await call_next(request)
+                response = await call_next(request)
+                if stale_atlas_cookie:
+                    self._clear_atlas_auth_cookies(request, response)
+                return response
             except AuthenticationError as exc:
                 logger.warning("Host cookie auth failed: %s", exc)
-                return self._auth_failed_response(request)
+                return self._auth_failed_response(
+                    request,
+                    clear_atlas_cookie=stale_atlas_cookie,
+                )
             except Exception as exc:
                 logger.warning("Host cookie auth failed unexpectedly: %s %s", type(exc).__name__, exc)
-                return self._auth_failed_response(request)
-
-        # Login and callback routes are public; auth/me is authenticated so its
-        # successful use can slide a local JWT just like other API activity.
-        if request.url.path in _SSO_PATHS:
-            request.state.user_info = ANONYMOUS_USER
-            return await call_next(request)
+                return self._auth_failed_response(
+                    request,
+                    clear_atlas_cookie=stale_atlas_cookie,
+                )
 
         if provider_name != "none":
-            atlas_token = self._extract_atlas_token(request)
-            if not atlas_token:
+            if not atlas_credential:
                 return self._auth_failed_response(request)
 
             try:
                 payload = verify_atlas_token(
-                    token=atlas_token,
+                    token=atlas_credential,
                     secret_key=self._atlas_secret,
                     issuer=self._atlas_issuer,
                 )
 
             except AuthenticationError as exc:
                 logger.debug("Atlas token verification failed: %s", exc)
-                return self._auth_failed_response(request)
+                return self._auth_failed_response(
+                    request,
+                    clear_atlas_cookie=(credential_source == "cookie"),
+                )
 
             provider_sso_token = ""
             if provider_name not in {"local", "none", "host_cookie", ""}:
@@ -222,7 +242,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
             jwt_user_info = self._build_user_info_from_payload(
                 payload,
-                atlas_token,
+                atlas_credential,
                 provider_sso_token=provider_sso_token,
             )
             if provider_name != "local":
@@ -383,9 +403,24 @@ class AuthMiddleware(BaseHTTPMiddleware):
             logger.warning("Access token authentication failed: %s", type(exc).__name__)
             return None
 
-    def _auth_failed_response(self, request: Request):
+    def _clear_atlas_auth_cookies(self, request: Request, response: Response) -> None:
         config = getattr(request.app.state, "config", None)
         base_path = normalize_base_path(getattr(config, "base_path", ""))
+        cookie_path = cookie_path_for_base_path(base_path)
+        cookie_names: list[str] = []
+        for name in (self._atlas_cookie_name, "AtlasClaw-Authenticate"):
+            if name and name not in cookie_names:
+                cookie_names.append(name)
+        for cookie_name in cookie_names:
+            if cookie_name in request.cookies:
+                response.delete_cookie(cookie_name, path=cookie_path)
+                if cookie_path != "/":
+                    response.delete_cookie(cookie_name, path="/")
+
+    def _auth_failed_response(self, request: Request, *, clear_atlas_cookie: bool = False):
+        config = getattr(request.app.state, "config", None)
+        base_path = normalize_base_path(getattr(config, "base_path", ""))
+        response: Response
         if request.url.path == "/" or self._is_browser_request(request):
             provider_name = self._current_provider_name()
 
@@ -393,36 +428,46 @@ class AuthMiddleware(BaseHTTPMiddleware):
             # Use reverse exclusion pattern: all providers except local/none/empty are SSO
             # This way, new SSO providers (feishu, wecom, etc.) work without code changes
             if provider_name not in ("local", "none", "host_cookie", ""):
-                return RedirectResponse(
+                response = RedirectResponse(
                     url=build_base_path_url(base_path, "/api/auth/login"),
                     status_code=302,
                 )
+            else:
+                original = build_base_path_url(base_path, request.url.path)
+                if request.url.query:
+                    original = f"{original}?{request.url.query}"
+                login_path = build_base_path_url(base_path, "/login.html")
+                redirect_url = f"{login_path}?redirect={quote(original, safe='')}"
+                response = RedirectResponse(url=redirect_url, status_code=302)
+        else:
+            response = JSONResponse(status_code=401, content={"detail": "Not authenticated"})
 
-            original = build_base_path_url(base_path, request.url.path)
-            if request.url.query:
-                original = f"{original}?{request.url.query}"
-            login_path = build_base_path_url(base_path, "/login.html")
-            redirect_url = f"{login_path}?redirect={quote(original, safe='')}"
-            return RedirectResponse(url=redirect_url, status_code=302)
-        return JSONResponse(status_code=401, content={"detail": "Not authenticated"})
+        if clear_atlas_cookie:
+            self._clear_atlas_auth_cookies(request, response)
+        return response
 
-
-    def _extract_atlas_token(self, request: Request) -> str:
+    def _extract_atlas_token_with_source(self, request: Request) -> tuple[str, str]:
         for header_name in (self._atlas_header_name, "AtlasClaw-Authenticate"):
             token = request.headers.get(header_name, "").strip()
             if token:
-                return token
+                return token, "header"
 
         auth_header = request.headers.get("Authorization", "")
         if auth_header.lower().startswith("bearer "):
-            return auth_header[7:].strip()
+            token = auth_header[7:].strip()
+            if token:
+                return token, "header"
 
         for cookie_name in (self._atlas_cookie_name, "AtlasClaw-Authenticate"):
             token = request.cookies.get(cookie_name, "").strip()
             if token:
-                return token
+                return token, "cookie"
 
-        return ""
+        return "", ""
+
+    def _extract_atlas_token(self, request: Request) -> str:
+        token, _ = self._extract_atlas_token_with_source(request)
+        return token
 
     def _extract_host_cookie_token(self, request: Request) -> str:
         token = request.headers.get(self._host_cookie_header_name, "").strip()
