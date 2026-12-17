@@ -122,20 +122,21 @@ rm -rf src
 
 **Note:** Extensions are optional. AtlasClaw will start successfully even without any extensions installed.
 
-### 4. Configure LLM Model (Required)
+### 4. Configure LLM Model (Optional Before Startup)
 
-**⚠️ You MUST configure at least one LLM token before starting AtlasClaw.**
+> **See Also**: [Quick Start Guide (English)](../docs/QUICKSTART.md) | [快速开始指南 (简体中文)](../docs/QUICKSTART_CN.md)
 
-The service will fail to start without a valid model configuration. Tokens can be added via:
-- Configuration file (atlasclaw.json) - for initial setup
-- Web UI (Admin Panel) - for runtime management via CRUD
+AtlasClaw supports **tokenless startup** — you do **not** have to bind an LLM token before starting the service. Models and tokens can be configured via:
+- **Web UI (`#/models`, Recommended for fresh installs)** — start with `"tokens": []`, sign in as administrator, test connection, and save for immediate hot activation without restarting.
+- **Configuration file (`atlasclaw.json`)** — optional pre-configuration for automated / GitOps deployments.
 
 #### Supported LLM Providers
 
 | Provider | Model Example | base_url | api_type |
 |----------|---------------|----------|----------|
+| OpenCode | deepseek-v4.1-flash | https://opencode.ai/zen/go/v1 | openai |
 | DeepSeek | deepseek-chat | https://api.deepseek.com | openai |
-| OpenAI | gpt-4 | https://api.openai.com/v1 | openai |
+| OpenAI | gpt-4o | https://api.openai.com/v1 | openai |
 | Moonshot (Kimi) | kimi-k2.5 | https://api.moonshot.cn/v1 | openai |
 
 ### 5. Create MySQL Secrets
@@ -172,19 +173,9 @@ Create `/opt/atlasclaw/workspace/atlasclaw.json`:
   "skills_root": "/app/extensions/skills",
   "channels_root": "/app/extensions/channels",
   "model": {
-    "primary": "deepseek-main",
     "fallbacks": [],
     "temperature": 0.2,
-    "tokens": [
-      {
-        "id": "deepseek-main",
-        "provider": "deepseek",
-        "model": "deepseek-chat",
-        "base_url": "https://api.deepseek.com",
-        "api_key": "YOUR_API_KEY_HERE",
-        "api_type": "openai"
-      }
-    ]
+    "tokens": []
   },
   "auth": {
     "provider": "oidc",
@@ -198,15 +189,15 @@ Create `/opt/atlasclaw/workspace/atlasclaw.json`:
 }
 ```
 
-**⚠️ Critical Configuration Requirements:**
+**Configuration Notes:**
 
-1. **You MUST replace `YOUR_API_KEY_HERE`** with your actual LLM API key (e.g., DeepSeek, OpenAI)
-2. **`model.tokens` cannot be empty** - At least one token entry is **required** for startup
+1. **`model.tokens` may be `[]` on initial startup** — after logging into the Web UI, navigate to **Model Management (`#/models`)** to add and test your first model & API key without restarting.
+2. **Optional pre-configured tokens**: If you prefer pre-configuring `model.tokens` in `atlasclaw.json`, replace any placeholder API key with a real key (or `${ENV_VAR}`). Unresolved placeholders are skipped with a warning on startup.
 3. **`providers_root`**, **`skills_root`**, and **`channels_root`** should be set to `/app/extensions/providers`, `/app/extensions/skills`, `/app/extensions/channels`
 4. `workspace.path` should use container path `/app/workspace`
 5. MySQL host is `mysql` (service name in docker-compose)
 
-**Example with real API key:**
+**Optional example with pre-configured API key in `atlasclaw.json`:**
 ```json
 {
   "model": {
@@ -249,12 +240,12 @@ docker compose exec atlasclaw alembic upgrade head
 curl http://localhost:8000/api/health
 ```
 
-Expected response:
+Expected response (before configuring your first model in `#/models`):
 ```json
-{"status": "healthy", "timestamp": "2026-03-23T10:00:00+00:00"}
+{"status": "healthy", "model_ready": false, "active_model_count": 0, "timestamp": "2026-12-16T08:00:00+00:00"}
 ```
 
-Access the web UI at: `http://your-server-ip:8000`
+Access the web UI at: `http://your-server-ip:8000` (sign in and visit `#/models` to configure and test your LLM token).
 
 ---
 
