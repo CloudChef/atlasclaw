@@ -45,6 +45,21 @@ VALIDATION_TIMEOUT_SECONDS = 3.2
 PROVISIONING_SESSION_TTL_SECONDS = 300
 
 
+def _resolve_channel_owner_id(authz: AuthorizationContext) -> str:
+    """Resolve the canonical users.id foreign-key owner for channel operations.
+
+    Local accounts keep their username in ``authz.user.user_id`` for workspace
+    isolation while their database primary key in ``users.id`` is a UUID stored
+    on ``authz.db_user.id``. Channel records enforce a foreign key to
+    ``users.id``, so persisted channel operations must use ``authz.db_user.id``
+    whenever a database user record is resolved.
+    """
+    db_user_id = str(getattr(authz.db_user, "id", "") or "").strip()
+    if db_user_id:
+        return db_user_id
+    return str(authz.user.user_id or "").strip()
+
+
 def _normalize_channel_config(
     user_id: str,
     config: Optional[Dict[str, Any]],
@@ -529,7 +544,7 @@ async def list_channel_types(
     Returns:
         List of channel types with their info
     """
-    user_id = authz.user.user_id
+    user_id = _resolve_channel_owner_id(authz)
     channels = ChannelRegistry.list_channels()
     if include_all:
         if not (
@@ -607,7 +622,7 @@ async def create_provisioning_session(
 
     provision_session = await ChannelProvisioningSessionService.create(
         db_session,
-        user_id=authz.user.user_id,
+        user_id=_resolve_channel_owner_id(authz),
         channel_type=channel_type,
         ttl_seconds=PROVISIONING_SESSION_TTL_SECONDS,
         user_code_groups=_get_provisioning_user_code_groups(handler_class),
@@ -634,7 +649,7 @@ async def get_provisioning_session(
     provision_session = await _get_owned_provisioning_session_or_404(
         db_session,
         session_id=session_id,
-        user_id=authz.user.user_id,
+        user_id=_resolve_channel_owner_id(authz),
         channel_type=channel_type,
     )
     return _provisioning_session_response(provision_session)
@@ -653,7 +668,7 @@ async def poll_provisioning_session(
     provision_session = await _get_owned_provisioning_session_or_404(
         db_session,
         session_id=session_id,
-        user_id=authz.user.user_id,
+        user_id=_resolve_channel_owner_id(authz),
         channel_type=channel_type,
     )
     return await _poll_and_complete_provisioning_session(
@@ -678,7 +693,7 @@ async def refresh_provisioning_session(
     provision_session = await _get_owned_provisioning_session_or_404(
         db_session,
         session_id=session_id,
-        user_id=authz.user.user_id,
+        user_id=_resolve_channel_owner_id(authz),
         channel_type=channel_type,
     )
     if provision_session.status in {"completed", "cancelled"}:
@@ -712,7 +727,7 @@ async def cancel_provisioning_session(
     provision_session = await _get_owned_provisioning_session_or_404(
         db_session,
         session_id=session_id,
-        user_id=authz.user.user_id,
+        user_id=_resolve_channel_owner_id(authz),
         channel_type=channel_type,
     )
     if provision_session.status != "completed":
@@ -739,7 +754,7 @@ async def list_connections(
     Returns:
         List of connections with runtime status
     """
-    user_id = authz.user.user_id
+    user_id = _resolve_channel_owner_id(authz)
     
     handler_class = ChannelRegistry.get(channel_type)
     if not handler_class:
@@ -789,7 +804,7 @@ async def create_connection(
     Returns:
         Created connection
     """
-    user_id = authz.user.user_id
+    user_id = _resolve_channel_owner_id(authz)
     
     handler_class = ChannelRegistry.get(channel_type)
     if not handler_class:
@@ -867,7 +882,7 @@ async def update_connection(
     if not handler_class:
         raise HTTPException(status_code=404, detail=f"Channel type not found: {channel_type}")
     ensure_channel_type_access(authz, channel_type)
-    user_id = authz.user.user_id
+    user_id = _resolve_channel_owner_id(authz)
     
     channel = await _ensure_owned_channel_connection(
         session,
@@ -939,7 +954,7 @@ async def delete_connection(
     if not handler_class:
         raise HTTPException(status_code=404, detail=f"Channel type not found: {channel_type}")
     ensure_channel_type_access(authz, channel_type)
-    user_id = authz.user.user_id
+    user_id = _resolve_channel_owner_id(authz)
     
     await _ensure_owned_channel_connection(
         session,
@@ -980,7 +995,7 @@ async def validate_config(
     ensure_channel_type_access(authz, channel_type)
 
     try:
-        normalized_config = _normalize_channel_config(authz.user.user_id, data.config)
+        normalized_config = _normalize_channel_config(_resolve_channel_owner_id(authz), data.config)
     except ValueError as exc:
         return ValidationResponse(valid=False, errors=[str(exc)])
     if manager.ha_enabled:
@@ -1026,7 +1041,7 @@ async def verify_connection(
         Validation result
     """
     ensure_channel_type_access(authz, channel_type)
-    user_id = authz.user.user_id
+    user_id = _resolve_channel_owner_id(authz)
     
     channel = await _ensure_owned_channel_connection(
         session,
@@ -1084,7 +1099,7 @@ async def enable_connection(
         Success response
     """
     ensure_channel_type_access(authz, channel_type)
-    user_id = authz.user.user_id
+    user_id = _resolve_channel_owner_id(authz)
     await _ensure_owned_channel_connection(
         session,
         user_id=user_id,
@@ -1118,7 +1133,7 @@ async def disable_connection(
         Success response
     """
     ensure_channel_type_access(authz, channel_type)
-    user_id = authz.user.user_id
+    user_id = _resolve_channel_owner_id(authz)
     await _ensure_owned_channel_connection(
         session,
         user_id=user_id,

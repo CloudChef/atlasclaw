@@ -369,9 +369,9 @@ class ChannelManager:
             
             from app.atlasclaw.api.deps_context import build_scoped_deps, get_api_context
 
-            user_info = UserInfo(user_id=user_id, display_name=user_id.capitalize())
+            user_info = await self._resolve_inbound_user_info(user_id)
             session_key = self._build_channel_session_key(
-                owner_user_id=user_id,
+                owner_user_id=user_info.user_id,
                 channel_type=channel_type,
                 connection_id=connection_id,
                 message=message,
@@ -522,6 +522,47 @@ class ChannelManager:
         if chat_type in {ChatType.GROUP, ChatType.CHANNEL, ChatType.THREAD}:
             return message.chat_id or message.sender_id or "default"
         return message.sender_id or message.chat_id or "default"
+
+    async def _resolve_inbound_user_info(self, owner_user_id: str) -> UserInfo:
+        """Resolve runtime UserInfo for inbound channel traffic.
+
+        Channels persist ``users.id`` (UUID) as ``user_id`` to satisfy the database
+        foreign key, while local accounts store workspaces and personal provider
+        bindings under ``username`` (matching ``auth_service.py``). Resolve local
+        owners back to their username so inbound IM turns use the same workspace
+        and personal tokens as interactive login.
+        """
+        runtime_user_id = owner_user_id
+        display_name = owner_user_id.capitalize()
+        auth_type = "channel"
+        try:
+            from app.atlasclaw.db import get_db_manager
+            from app.atlasclaw.db.orm.user import UserService
+
+            db_mgr = get_db_manager()
+            if db_mgr is not None:
+                async with db_mgr.get_session() as session:
+                    db_user = await UserService.get_by_id(session, owner_user_id)
+                if db_user is not None:
+                    user_auth_type = str(db_user.auth_type or "").strip().lower()
+                    username = str(db_user.username or "").strip()
+                    if user_auth_type == "local" and username:
+                        runtime_user_id = username
+                    else:
+                        runtime_user_id = str(db_user.id)
+                    display_name = str(db_user.display_name or username or runtime_user_id)
+                    auth_type = user_auth_type or auth_type
+        except Exception:
+            logger.debug(
+                "[ChannelManager] Falling back to raw channel owner_user_id=%s for inbound turn",
+                owner_user_id,
+                exc_info=True,
+            )
+        return UserInfo(
+            user_id=runtime_user_id,
+            display_name=display_name,
+            auth_type=auth_type,
+        )
 
     def _build_channel_session_key(
         self,
