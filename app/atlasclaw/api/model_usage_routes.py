@@ -45,6 +45,20 @@ async def list_model_usage(
         func.coalesce(func.sum(case((table.source == "estimated", 1), else_=0)), 0).label("estimated_calls"),
         func.avg(table.duration_ms).label("average_duration_ms"),
     ).where(*filters))).mappings().one()
+    summary_payload = {
+        "calls": int(summary["calls"] or 0),
+        "requests": int(summary["requests"] or 0),
+        "input_tokens": int(summary["input_tokens"] or 0),
+        "output_tokens": int(summary["output_tokens"] or 0),
+        "total_tokens": int(summary["total_tokens"] or 0),
+        "unknown_calls": int(summary["unknown_calls"] or 0),
+        "estimated_calls": int(summary["estimated_calls"] or 0),
+        "average_duration_ms": (
+            float(summary["average_duration_ms"])
+            if summary["average_duration_ms"] is not None
+            else None
+        ),
+    }
     rows = (await session.scalars(select(table).where(*filters)
         .order_by(table.created_at.desc(), table.id.desc())
         .offset((page - 1) * page_size).limit(page_size))).all()
@@ -53,4 +67,4 @@ async def list_model_usage(
         item = {column.name: getattr(row, column.name) for column in table.__table__.columns}
         item["created_at"] = row.created_at.replace(tzinfo=timezone.utc).isoformat()
         items.append(item)
-    return {"items": items, "total": summary["calls"], "summary": dict(summary)}
+    return {"items": items, "total": summary_payload["calls"], "summary": summary_payload}

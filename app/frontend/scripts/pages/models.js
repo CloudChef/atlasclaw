@@ -697,15 +697,25 @@ function escapeHtml(value) {
   })[char])
 }
 
+function parseUsageNumber(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value)
+    return Number.isFinite(parsed) ? parsed : null
+  }
+  return null
+}
+
 function formatUsageNumber(value) {
-  return typeof value === 'number' && Number.isFinite(value) ? value.toLocaleString(getCurrentLocale()) : '—'
+  const numeric = parseUsageNumber(value)
+  return numeric !== null ? numeric.toLocaleString(getCurrentLocale()) : '—'
 }
 
 function updateUsageSummary(summary = null) {
   containerRef?.querySelectorAll('[data-usage-summary]').forEach(element => {
     const field = element.dataset.usageSummary
-    const value = summary?.[field]
-    element.textContent = formatUsageNumber(value) + (field === 'average_duration_ms' && value != null ? ' ms' : '')
+    const numeric = parseUsageNumber(summary?.[field])
+    element.textContent = formatUsageNumber(numeric) + (field === 'average_duration_ms' && numeric !== null ? ' ms' : '')
   })
 }
 

@@ -288,3 +288,43 @@ async def test_api_is_private_and_sums_full_scope_beyond_page(db):
     app.dependency_overrides.clear()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         assert (await client.get("/api/model-usage")).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_api_coerces_mysql_decimal_aggregates_to_json_numbers():
+    from decimal import Decimal
+    from app.atlasclaw.db import get_db_session_dependency
+
+    class FakeSession:
+        async def execute(self, _stmt):
+            row = {
+                "calls": 2,
+                "requests": 1,
+                "input_tokens": Decimal("58738"),
+                "output_tokens": Decimal("74710"),
+                "total_tokens": Decimal("133448"),
+                "unknown_calls": Decimal("0"),
+                "estimated_calls": Decimal("1"),
+                "average_duration_ms": Decimal("1250.5000"),
+            }
+            return SimpleNamespace(mappings=lambda: SimpleNamespace(one=lambda: row))
+
+        async def scalars(self, _stmt):
+            return SimpleNamespace(all=lambda: [])
+
+    app = FastAPI()
+    app.include_router(router, prefix="/api")
+    app.dependency_overrides[get_current_user] = lambda: UserInfo(user_id="alice")
+    app.dependency_overrides[get_db_session_dependency] = lambda: FakeSession()
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        result = (await client.get("/api/model-usage")).json()
+
+    summary = result["summary"]
+    assert result["total"] == 2
+    assert isinstance(summary["input_tokens"], int) and summary["input_tokens"] == 58738
+    assert isinstance(summary["output_tokens"], int) and summary["output_tokens"] == 74710
+    assert isinstance(summary["total_tokens"], int) and summary["total_tokens"] == 133448
+    assert isinstance(summary["unknown_calls"], int) and summary["unknown_calls"] == 0
+    assert isinstance(summary["estimated_calls"], int) and summary["estimated_calls"] == 1
+    assert isinstance(summary["average_duration_ms"], float) and summary["average_duration_ms"] == 1250.5
