@@ -52,6 +52,27 @@ test('renders real token usage, timestamp first and escaped action details witho
   expect(root.textContent).not.toMatch(/12,450|80%|Billing|cheapest|MONTHLY/)
 })
 
+test('formats numeric-string summary aggregates from MySQL Decimal responses', async () => {
+  payload.summary = {
+    input_tokens: '58738',
+    output_tokens: '74710',
+    total_tokens: '133448',
+    calls: 2,
+    requests: 2,
+    unknown_calls: '0',
+    estimated_calls: '1',
+    average_duration_ms: '1250.5000'
+  }
+  await page.mount(root)
+  await flush()
+  expect(root.querySelector('[data-usage-summary="total_tokens"]').textContent).toBe('133,448')
+  expect(root.querySelector('[data-usage-summary="input_tokens"]').textContent).toBe('58,738')
+  expect(root.querySelector('[data-usage-summary="output_tokens"]').textContent).toBe('74,710')
+  expect(root.querySelector('[data-usage-summary="unknown_calls"]').textContent).toBe('0')
+  expect(root.querySelector('[data-usage-summary="estimated_calls"]').textContent).toBe('1')
+  expect(root.querySelector('[data-usage-summary="average_duration_ms"]').textContent).toBe('1,250.5 ms')
+})
+
 test('keeps unavailable tokens distinct from zero and labels estimates', async () => {
   payload.items = [
     { ...item, input_tokens: null, output_tokens: null, total_tokens: null, source: 'unavailable' },

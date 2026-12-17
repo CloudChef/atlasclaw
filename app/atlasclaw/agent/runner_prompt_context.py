@@ -181,6 +181,14 @@ def collect_capability_index_snapshot(*, agent: Any, deps) -> list[dict]:
         )
         if routing_visibility in {"hidden", "internal"}:
             continue
+        if bool(item.get("coordination_only")):
+            continue
+        source = _normalize_optional_text(item.get("source", "")).lower()
+        if source == "internal_runtime":
+            continue
+        category = _normalize_optional_text(item.get("category", "")).lower()
+        if category.startswith("builtin:"):
+            continue
         skill_name = str(item.get("name") or "unknown").strip() or "unknown"
         if skill_name in tool_names:
             continue
