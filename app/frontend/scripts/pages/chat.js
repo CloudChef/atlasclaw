@@ -197,6 +197,33 @@ export async function activateChatSession(nextKey) {
   return true
 }
 
+function isUnusedEmptySession(session) {
+  if (!session || typeof session !== 'object') return false
+  const status = String(session.title_status || '').trim().toLowerCase()
+  const title = String(session.title || '').trim()
+  const messageCount = Number(session.message_count || 0)
+  const totalTokens = Number(session.total_tokens || 0)
+  return status === 'empty' && !title && messageCount <= 0 && totalTokens <= 0
+}
+
+function filterVisibleSessions(sessions) {
+  if (!Array.isArray(sessions)) return []
+  return sessions.filter((session) => (
+    session?.session_key === currentSessionKey || !isUnusedEmptySession(session)
+  ))
+}
+
+const STALE_EMPTY_SESSION_TTL_MS = 5 * 60 * 1000
+
+function isStaleEmptyWebSession(session) {
+  if (!session?.session_key || session.session_key === currentSessionKey) return false
+  if (session.channel !== 'web' || !isUnusedEmptySession(session)) return false
+  const timestamp = session.last_activity || session.created_at
+  if (!timestamp) return false
+  const ageMs = Date.now() - new Date(timestamp).getTime()
+  return Number.isFinite(ageMs) && ageMs >= STALE_EMPTY_SESSION_TTL_MS
+}
+
 async function loadSessions() {
   const sidebarContent = document.getElementById('sidebar-dynamic-content')
   if (!sidebarContent) return
@@ -211,7 +238,14 @@ async function loadSessions() {
   }
   if (loadGeneration !== sessionsLoadGeneration) return
 
-  sessionsCache = nextSessions
+  const staleEmptyWebSessions = Array.isArray(nextSessions)
+    ? nextSessions.filter(isStaleEmptyWebSession)
+    : []
+
+  sessionsCache = filterVisibleSessions(nextSessions)
+  for (const stale of staleEmptyWebSessions) {
+    void deleteSession(stale.session_key).catch(() => {})
+  }
   pendingDeleteSessionKey = null
   ensureActiveSessionEntry()
   renderSidebarContent(sidebarContent)
@@ -365,6 +399,7 @@ async function switchActiveSession(nextKey) {
   pendingDeleteSessionKey = null
   setSessionKey(validatedKey)
   currentSessionKey = validatedKey
+  sessionsCache = filterVisibleSessions(sessionsCache)
   await activateSession(validatedKey)
   ensureActiveSessionEntry()
   renderSidebarContent(document.getElementById('sidebar-dynamic-content'))
