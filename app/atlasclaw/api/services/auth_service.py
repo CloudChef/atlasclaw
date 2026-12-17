@@ -549,9 +549,20 @@ async def get_current_user_payload(request: Request) -> dict[str, Any]:
         jwt_cfg.cookie_name,
     )
 
-    # Host cookie mode without AtlasClaw local JWT: middleware already resolved user identity.
-    if auth_config.provider == "host_cookie" and not token:
-        user_info = getattr(request.state, "user_info", None)
+    runtime_host_cookie_user = (
+        runtime_user
+        if (
+            auth_config.provider == "host_cookie"
+            and isinstance(runtime_user, UserInfo)
+            and runtime_user.user_id != "anonymous"
+            and bool((runtime_user.extra or {}).get("provider_cookie_available"))
+        )
+        else None
+    )
+
+    # Host cookie mode without valid AtlasClaw local JWT: middleware already resolved user identity.
+    if runtime_host_cookie_user is not None or (auth_config.provider == "host_cookie" and not token):
+        user_info = runtime_host_cookie_user or getattr(request.state, "user_info", None)
         if user_info and user_info.user_id != "anonymous":
             profile_overrides = await load_profile_snapshot(
                 user_id=user_info.user_id,

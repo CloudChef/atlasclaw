@@ -426,6 +426,145 @@ def test_auth_me_does_not_trust_unprovisioned_federated_token_roles(tmp_path):
     manager_cleanup(manager)
 
 
+def _build_host_cookie_client(tmp_path: Path, *, base_path: str = "/atlasclaw") -> TestClient:
+    from app.atlasclaw.auth.providers.host_cookie import HostCookieAuthProvider
+
+    ctx = APIContext(
+        session_manager=SessionManager(agents_dir=str(tmp_path / "agents")),
+        session_queue=SessionQueue(),
+        skill_registry=SkillRegistry(),
+    )
+    set_api_context(ctx)
+
+    auth_config = AuthConfig(
+        provider="host_cookie",
+        local={"enabled": True},
+        jwt={
+            "secret_key": "test-secret",
+            "issuer": "atlasclaw-test",
+            "header_name": "AtlasClaw-Authenticate",
+            "cookie_name": "AtlasClaw-Authenticate",
+            "expires_minutes": 60,
+        },
+    )
+
+    app = FastAPI()
+    app.include_router(create_router())
+    app.state.config = SimpleNamespace(
+        base_path=base_path,
+        workspace=SimpleNamespace(path=str(tmp_path / "workspace")),
+        auth=auth_config,
+    )
+    host_provider = HostCookieAuthProvider(
+        provider_name="host_cookie",
+        token_cookie_name="CloudChef-Authenticate",
+        subject_cookie_name="cmp_username",
+        display_name_cookie_name="cmp_display_name",
+    )
+    app.add_middleware(
+        AuthMiddleware,
+        strategy=AuthStrategy(
+            providers=[host_provider],
+            workspace_path=str(tmp_path / "workspace"),
+            cache_ttl_seconds=0,
+        ),
+        auth_config=auth_config,
+    )
+    return TestClient(app)
+
+
+def _issue_genuinely_expired_token() -> str:
+    import time
+    from unittest.mock import patch
+
+    past_ts = int(time.time()) - 7200
+    with patch("app.atlasclaw.auth.jwt_token.time.time", return_value=past_ts):
+        return issue_atlas_token(
+            subject="admin",
+            is_admin=True,
+            roles=["admin"],
+            auth_type="local",
+            secret_key="test-secret",
+            expires_minutes=60,
+            issuer="atlasclaw-test",
+        )
+
+
+def test_host_cookie_mode_allows_local_login_and_logout_with_expired_jwt_cookie(tmp_path):
+    manager = init_database_sync(tmp_path)
+    client = _build_host_cookie_client(tmp_path, base_path="/atlasclaw")
+
+    expired_token = _issue_genuinely_expired_token()
+
+    # 1. Expired HttpOnly cookie on /api/auth/me returns 401 and actively clears stale cookie
+    client.cookies.set("AtlasClaw-Authenticate", expired_token)
+    me_expired = client.get("/api/auth/me")
+    assert me_expired.status_code == 401
+    expired_set_cookies = me_expired.headers.get_list("set-cookie")
+    assert any(
+        "AtlasClaw-Authenticate=" in header and ("Max-Age=0" in header or '=""' in header)
+        for header in expired_set_cookies
+    )
+
+    # 2. Even if browser still sends expired AtlasClaw-Authenticate cookie on POST /api/auth/local/login,
+    # login succeeds and issues a fresh JWT cookie instead of deadlocking with 401.
+    client.cookies.set("AtlasClaw-Authenticate", expired_token)
+    login_resp = client.post(
+        "/api/auth/local/login",
+        json={"username": "admin", "password": "adminpass1"},
+    )
+    assert login_resp.status_code == 200
+    assert login_resp.json()["success"] is True
+    fresh_token = login_resp.json()["token"]
+    assert fresh_token and fresh_token != expired_token
+
+    # 3. Even with an expired JWT cookie or revoked uat_ cookie, /api/auth/logout succeeds (200).
+    client.cookies.set("AtlasClaw-Authenticate", expired_token)
+    logout_resp = client.get("/api/auth/logout?redirect=false")
+    assert logout_resp.status_code == 200
+    assert logout_resp.json()["status"] == "logged_out"
+
+    client.cookies.set("AtlasClaw-Authenticate", "uat_revoked_or_invalid_token_123456")
+    logout_uat_resp = client.get("/api/auth/logout?redirect=false")
+    assert logout_uat_resp.status_code == 200
+    assert logout_uat_resp.json()["status"] == "logged_out"
+
+    manager_cleanup(manager)
+
+
+def test_host_cookie_mode_falls_back_to_valid_host_cookie_when_local_jwt_cookie_expired(tmp_path):
+    manager = init_database_sync(tmp_path)
+    client = _build_host_cookie_client(tmp_path, base_path="/atlasclaw")
+
+    expired_token = _issue_genuinely_expired_token()
+
+    client.cookies.set("AtlasClaw-Authenticate", expired_token)
+    client.cookies.set("CloudChef-Authenticate", "valid-cmp-host-token")
+    client.cookies.set("cmp_username", "cmp_alice")
+    client.cookies.set("cmp_display_name", "Alice%20CMP")
+
+    # Ambient expired local JWT cookie falls back to valid host cookie and purges stale local cookie
+    me_resp = client.get("/api/auth/me")
+    assert me_resp.status_code == 200
+    body = me_resp.json()
+    assert body["provider"] == "host_cookie"
+    assert body["display_name"] == "Alice CMP"
+    set_cookies = me_resp.headers.get_list("set-cookie")
+    assert any(
+        "AtlasClaw-Authenticate=" in header and ("Max-Age=0" in header or '=""' in header)
+        for header in set_cookies
+    )
+
+    # Explicit invalid header token must still fail 401 without silently switching to host cookie user
+    explicit_bad_header_resp = client.get(
+        "/api/auth/me",
+        headers={"AtlasClaw-Authenticate": expired_token},
+    )
+    assert explicit_bad_header_resp.status_code == 401
+
+    manager_cleanup(manager)
+
+
 
 def init_database_sync(tmp_path: Path):
     import asyncio
