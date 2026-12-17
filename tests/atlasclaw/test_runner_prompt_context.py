@@ -944,6 +944,136 @@ def test_collect_capability_index_snapshot_omits_internal_skill_snapshots() -> N
     assert [item["capability_id"] for item in snapshot] == ["skill:public_report"]
 
 
+def test_collect_capability_index_snapshot_does_not_resurrect_builtin_or_coordination_tools_as_skills() -> None:
+    deps = SimpleNamespace(
+        extra={
+            "tools_snapshot_authoritative": True,
+            "tools_snapshot": [
+                {
+                    "name": "read",
+                    "description": "Read file content",
+                    "category": "builtin:fs",
+                    "source": "builtin",
+                    "routing_visibility": "contextual",
+                    "coordination_only": True,
+                },
+                {
+                    "name": "public_lookup",
+                    "description": "Visible lookup tool",
+                    "category": "builtin:web",
+                    "source": "builtin",
+                    "routing_visibility": "general",
+                },
+            ],
+            "md_skills_snapshot": [],
+            "skills_snapshot": [
+                {
+                    "name": "read",
+                    "description": "Read file content",
+                    "category": "builtin:fs",
+                    "source": "builtin",
+                    "routing_visibility": "contextual",
+                    "coordination_only": True,
+                },
+                {
+                    "name": "memory_search",
+                    "description": "Read-only search of existing user memory",
+                    "category": "builtin:memory",
+                    "source": "builtin",
+                    "routing_visibility": "contextual",
+                },
+                {
+                    "name": "skill_read",
+                    "description": "Internal runtime helper",
+                    "category": "utility",
+                    "source": "internal_runtime",
+                    "routing_visibility": "contextual",
+                },
+                {
+                    "name": "coordinator_helper",
+                    "description": "Coordination-only helper skill",
+                    "category": "utility",
+                    "routing_visibility": "contextual",
+                    "coordination_only": True,
+                },
+                {
+                    "name": "public_lookup",
+                    "description": "Visible lookup tool",
+                    "category": "builtin:web",
+                    "source": "builtin",
+                    "routing_visibility": "general",
+                },
+                {
+                    "name": "public_report",
+                    "description": "Create a user-visible report",
+                    "category": "utility",
+                    "routing_visibility": "general",
+                },
+            ],
+        }
+    )
+
+    snapshot = collect_capability_index_snapshot(agent=SimpleNamespace(tools=[]), deps=deps)
+
+    assert [item["capability_id"] for item in snapshot] == [
+        "tool:public_lookup",
+        "skill:public_report",
+    ]
+
+
+def test_build_scoped_deps_filters_builtin_skills_snapshot_under_rbac(tmp_path) -> None:
+    from app.atlasclaw.api.deps_context import APIContext, build_scoped_deps
+    from app.atlasclaw.auth.guards import AuthorizationContext
+    from app.atlasclaw.auth.models import UserInfo
+    from app.atlasclaw.session.manager import SessionManager
+    from app.atlasclaw.session.queue import SessionQueue
+    from app.atlasclaw.skills.registry import SkillMetadata, SkillRegistry
+    from app.atlasclaw.tools.registration import register_builtin_tools
+
+    registry = SkillRegistry()
+    register_builtin_tools(registry)
+
+    async def custom_report_handler() -> str:
+        return "ok"
+
+    registry.register(
+        SkillMetadata(
+            name="custom_report",
+            description="Generate custom report",
+            category="utility",
+            routing_visibility="general",
+        ),
+        custom_report_handler,
+    )
+    ctx = APIContext(
+        session_manager=SessionManager(workspace_path=str(tmp_path)),
+        session_queue=SessionQueue(),
+        skill_registry=registry,
+    )
+    user = UserInfo(user_id="cmp-user-no-skills", auth_type="cookie")
+    authz = AuthorizationContext(
+        user=user,
+        permissions={
+            "skills": {"allow_all": False, "skill_permissions": []},
+            "providers": {"allow_all": False, "provider_permissions": []},
+        },
+        is_admin=False,
+    )
+
+    deps = build_scoped_deps(
+        ctx,
+        user,
+        "agent:main:user:cmp-user-no-skills:web:dm:cmp-user-no-skills:topic:t1",
+        authorization_context=authz,
+    )
+
+    exposed_skill_names = {item["name"] for item in deps.extra["skills_snapshot"]}
+    assert "read" not in exposed_skill_names
+    assert "web_search" not in exposed_skill_names
+    assert "custom_report" not in exposed_skill_names
+    assert collect_capability_index_snapshot(agent=SimpleNamespace(tools=[]), deps=deps) == []
+
+
 def test_collect_capability_index_snapshot_omits_internal_provider_md_skill() -> None:
     deps = SimpleNamespace(
         extra={

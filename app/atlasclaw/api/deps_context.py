@@ -728,6 +728,13 @@ def build_scoped_deps(
         for skill in ctx.skill_registry.snapshot_builtins()
         if isinstance(skill, dict)
     ]
+    if _rbac_active:
+        builtin_skills_snapshot, _ = _filter_snapshot_by_permissions(
+            builtin_skills_snapshot,
+            [],
+            user_skill_permissions,
+            md_tool_skill_refs,
+        )
     builtin_count_before_provider_filter = len(builtin_skills_snapshot)
     skills_snapshot, _ = skill_permission_service.filter_provider_bound_snapshots(
         builtin_skills_snapshot,
