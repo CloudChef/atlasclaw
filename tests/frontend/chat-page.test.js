@@ -794,4 +794,113 @@ describe('chat page', () => {
 
     await chatPage.unmount()
   })
+
+  test('hides and prunes stale inactive empty web sessions while keeping active draft and real conversations', async () => {
+    const deletedKeys = []
+    global.fetch = jest.fn((url, options = {}) => {
+      const target = String(url)
+      if (target.endsWith('/api/sessions/threads')) {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ session_key: 'session-active-empty' })
+        })
+      }
+      if (target.endsWith('/api/agent/info')) {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({
+            name: 'AtlasClaw Enterprise AI Assistant',
+            welcome_message: 'Welcome'
+          })
+        })
+      }
+      if (target.includes('/api/sessions/') && options.method === 'DELETE') {
+        deletedKeys.push(decodeURIComponent(target.split('/api/sessions/')[1]))
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ status: 'deleted' })
+        })
+      }
+      if (target.endsWith('/history')) {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ messages: [] })
+        })
+      }
+      if (target.endsWith('/api/sessions') && options.method !== 'POST') {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve([
+            {
+              session_key: 'session-active-empty',
+              channel: 'web',
+              title: '',
+              title_status: 'empty',
+              message_count: 0,
+              total_tokens: 0,
+              last_activity: '2026-05-03T12:00:00Z',
+              created_at: '2026-05-03T12:00:00Z'
+            },
+            {
+              session_key: 'session-other-tab-recent-empty',
+              channel: 'web',
+              title: '',
+              title_status: 'empty',
+              message_count: 0,
+              total_tokens: 0,
+              last_activity: '2026-05-03T11:59:00Z',
+              created_at: '2026-05-03T11:59:00Z'
+            },
+            {
+              session_key: 'session-stale-empty-1',
+              channel: 'web',
+              title: '',
+              title_status: 'empty',
+              message_count: 0,
+              total_tokens: 0,
+              last_activity: '2026-05-02T23:00:00Z',
+              created_at: '2026-05-02T23:00:00Z'
+            },
+            {
+              session_key: 'session-stale-empty-2',
+              channel: 'web',
+              title: '',
+              title_status: 'empty',
+              message_count: 0,
+              total_tokens: 0,
+              last_activity: '2026-05-01T10:00:00Z',
+              created_at: '2026-05-01T10:00:00Z'
+            },
+            {
+              session_key: 'session-real-chat',
+              channel: 'web',
+              title: '你好',
+              title_status: 'final',
+              message_count: 2,
+              total_tokens: 48,
+              last_activity: '2026-04-20T10:00:00Z',
+              created_at: '2026-04-20T10:00:00Z'
+            }
+          ])
+        })
+      }
+      return Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({})
+      })
+    })
+
+    const chatPage = await import('../../app/frontend/scripts/pages/chat.js')
+    const container = document.getElementById('page-root')
+    await chatPage.mount(container)
+
+    const sidebar = document.getElementById('sidebar-dynamic-content')
+    const sessionButtons = [...sidebar.querySelectorAll('[data-session-key]')].map(
+      (btn) => btn.getAttribute('data-session-key')
+    )
+    expect(sessionButtons).toEqual(['session-active-empty', 'session-real-chat'])
+    expect(deletedKeys).toEqual(['session-stale-empty-1', 'session-stale-empty-2'])
+
+    await chatPage.unmount()
+  })
 })
