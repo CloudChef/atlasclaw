@@ -990,6 +990,17 @@ async def validate_config(
             return ValidationResponse(valid=False, errors=[str(exc)])
 
     try:
+        if await manager.has_healthy_matching_connection(
+            channel_type,
+            normalized_config,
+            user_id=authz.user.user_id,
+        ):
+            logger.info(
+                "Config validation reused healthy live connection for %s",
+                channel_type,
+            )
+            return ValidationResponse(valid=True, errors=[])
+
         handler = handler_class(normalized_config)
         result = await asyncio.wait_for(
             handler.validate_config(normalized_config),
@@ -1047,6 +1058,19 @@ async def verify_connection(
             normalized_config = _normalize_channel_config(user_id, config)
         except ValueError as exc:
             return ValidationResponse(valid=False, errors=[str(exc)])
+
+        if await manager.has_healthy_matching_connection(
+            channel_type,
+            normalized_config,
+            user_id=user_id,
+            connection_id=connection_id,
+        ):
+            logger.info(
+                "Connection verification reused healthy live connection for %s (%s)",
+                channel_type,
+                connection_id,
+            )
+            return ValidationResponse(valid=True, errors=[])
 
         handler = handler_class(normalized_config)
         result = await asyncio.wait_for(

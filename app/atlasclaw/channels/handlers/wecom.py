@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import logging
 import os
@@ -367,6 +368,51 @@ class WeComHandler(ChannelHandler):
         if parsed.username or parsed.password:
             return "webhook_url must not include credentials"
         return None
+
+    def _is_websocket_connected(self) -> bool:
+        """Return True when the underlying WeCom WebSocket client is connected."""
+        return (
+            self._status == ConnectionStatus.CONNECTED
+            and self._ws_client is not None
+            and bool(getattr(self._ws_client, "is_connected", False))
+        )
+
+    async def health_check(self) -> bool:
+        """Verify WeCom handler liveness, including WebSocket socket state."""
+        if self._resolve_runtime_mode(self.config) == "websocket":
+            return self._is_websocket_connected()
+        return await super().health_check()
+
+    def matches_live_connection_config(self, config: Dict[str, Any]) -> bool:
+        """Return True when this live WeCom WebSocket already authenticates the same bot credentials.
+
+        WeCom intelligent robots allow only one active WebSocket per bot credential pair.
+        Reusing the healthy live connection avoids opening a probe socket that would kick
+        the production connection offline.
+        """
+        if not isinstance(config, dict):
+            return False
+        if self._resolve_runtime_mode(self.config) != "websocket":
+            return False
+        if self._resolve_runtime_mode(config) != "websocket":
+            return False
+        if not self._is_websocket_connected():
+            return False
+
+        current_bot_id = str(self.config.get("bot_id") or "").strip()
+        target_bot_id = str(config.get("bot_id") or "").strip()
+        current_secret = str(
+            self.config.get("bot_secret") or self.config.get("secret") or ""
+        ).strip()
+        target_secret = str(
+            config.get("bot_secret") or config.get("secret") or ""
+        ).strip()
+        if not current_bot_id or not target_bot_id or not current_secret or not target_secret:
+            return False
+        return (
+            hmac.compare_digest(current_bot_id, target_bot_id)
+            and hmac.compare_digest(current_secret, target_secret)
+        )
 
     async def _verify_websocket_credentials(self, config: Dict[str, Any]) -> bool:
         """Verify WeCom WebSocket credentials by connecting and cleaning up immediately."""

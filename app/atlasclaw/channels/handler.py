@@ -291,6 +291,16 @@ class ChannelHandler(ABC):
             Current connection status
         """
         return self._status
+
+    def matches_live_connection_config(self, config: Dict[str, Any]) -> bool:
+        """Return True if this live connection already validates the given config.
+
+        Override in single-session long-connection handlers (such as WeCom WebSocket)
+        where opening a temporary probe connection with the same credentials would
+        disconnect the active production session.
+        """
+        del config
+        return False
     
     # Capability methods
     def supports_typing(self) -> bool:
