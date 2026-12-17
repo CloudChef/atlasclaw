@@ -494,6 +494,14 @@ def build_tool_policy(
                 "the requested operation."
             )
             lines.append(
+                "Phrase the missing access explicitly as no available/configured/authorized "
+                "`provider`, `skill`, or `tool` (for example in English: `no available provider, "
+                "skill, or tool is configured or authorized`; in Chinese: `当前没有可用的对应 "
+                "provider、skill 或 tool（未配置或无权限）`). If the user named a specific "
+                "provider (such as GitHub or SmartCMP), you may state that no available "
+                "`<name>` `provider`, `skill`, or `tool` is configured or authorized."
+            )
+            lines.append(
                 "For unavailable runtime capability, be concise: explicitly name the missing "
                 "boundary as provider, skill, or tool, and do not list example systems, invent "
                 "alternate channels, or ask the user which external system to use."
