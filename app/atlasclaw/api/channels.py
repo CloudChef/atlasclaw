@@ -45,6 +45,21 @@ VALIDATION_TIMEOUT_SECONDS = 3.2
 PROVISIONING_SESSION_TTL_SECONDS = 300
 
 
+def _resolve_channel_owner_id(authz: AuthorizationContext) -> str:
+    """Resolve the canonical users.id foreign-key owner for channel operations.
+
+    Local accounts keep their username in ``authz.user.user_id`` for workspace
+    isolation while their database primary key in ``users.id`` is a UUID stored
+    on ``authz.db_user.id``. Channel records enforce a foreign key to
+    ``users.id``, so persisted channel operations must use ``authz.db_user.id``
+    whenever a database user record is resolved.
+    """
+    db_user_id = str(getattr(authz.db_user, "id", "") or "").strip()
+    if db_user_id:
+        return db_user_id
+    return str(authz.user.user_id or "").strip()
+
+
 def _normalize_channel_config(
     user_id: str,
     config: Optional[Dict[str, Any]],
@@ -901,8 +916,11 @@ async def update_connection(
     elif data.enabled is True and not was_active:
         manager.schedule_background_initialize(user_id, channel_type, connection_id)
     elif data.config is not None and channel.is_active:
-        await manager.stop_connection(user_id, channel_type, connection_id)
-        manager.schedule_background_initialize(user_id, channel_type, connection_id)
+        if not await manager.has_healthy_matching_connection(
+            channel_type, update_data.config, user_id=user_id, connection_id=connection_id
+        ):
+            await manager.stop_connection(user_id, channel_type, connection_id)
+            manager.schedule_background_initialize(user_id, channel_type, connection_id)
     
     # Decrypt config for response
     config = _expand_channel_config_for_response(_decrypt_config(channel.config))
@@ -979,8 +997,9 @@ async def validate_config(
         raise HTTPException(status_code=404, detail=f"Channel type not found: {channel_type}")
     ensure_channel_type_access(authz, channel_type)
 
+    user_id = _resolve_channel_owner_id(authz)
     try:
-        normalized_config = _normalize_channel_config(authz.user.user_id, data.config)
+        normalized_config = _normalize_channel_config(user_id, data.config)
     except ValueError as exc:
         return ValidationResponse(valid=False, errors=[str(exc)])
     if manager.ha_enabled:
@@ -990,6 +1009,17 @@ async def validate_config(
             return ValidationResponse(valid=False, errors=[str(exc)])
 
     try:
+        if await manager.has_healthy_matching_connection(
+            channel_type,
+            normalized_config,
+            user_id=user_id,
+        ):
+            logger.info(
+                "Config validation reused healthy live connection for %s",
+                channel_type,
+            )
+            return ValidationResponse(valid=True, errors=[])
+
         handler = handler_class(normalized_config)
         result = await asyncio.wait_for(
             handler.validate_config(normalized_config),
@@ -1047,6 +1077,19 @@ async def verify_connection(
             normalized_config = _normalize_channel_config(user_id, config)
         except ValueError as exc:
             return ValidationResponse(valid=False, errors=[str(exc)])
+
+        if await manager.has_healthy_matching_connection(
+            channel_type,
+            normalized_config,
+            user_id=user_id,
+            connection_id=connection_id,
+        ):
+            logger.info(
+                "Connection verification reused healthy live connection for %s (%s)",
+                channel_type,
+                connection_id,
+            )
+            return ValidationResponse(valid=True, errors=[])
 
         handler = handler_class(normalized_config)
         result = await asyncio.wait_for(
