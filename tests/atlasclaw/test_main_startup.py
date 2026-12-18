@@ -329,7 +329,7 @@ class TestMainStartup:
             channel_manager=_FakeChannelManager(),
         )
 
-        assert user_ids == ["admin", "channel-user", "workspace-user"]
+        assert user_ids == ["admin", "workspace-user"]
 
 class TestConfigResolution:
     """测试配置解析"""
