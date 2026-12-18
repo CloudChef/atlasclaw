@@ -908,23 +908,16 @@ class ChannelManager:
         connection_id: Optional[str] = None,
     ) -> bool:
         """Return True if an active, healthy connection already validates this config."""
-        candidates: list[ChannelHandler] = []
-        seen_ids: set[int] = set()
-
-        if user_id and connection_id:
-            preferred = self._active_connections.get(f"{user_id}:{channel_type}:{connection_id}")
-            if preferred is not None:
-                candidates.append(preferred)
-                seen_ids.add(id(preferred))
-
-        for key, handler in list(self._active_connections.items()):
-            parts = key.split(":")
-            if len(parts) != 3 or parts[1] != channel_type:
-                continue
-            if id(handler) in seen_ids:
-                continue
-            candidates.append(handler)
-            seen_ids.add(id(handler))
+        if not user_id:
+            return False
+        if connection_id is not None:
+            target = self._active_connections.get(f"{user_id}:{channel_type}:{connection_id}")
+            candidates = [target] if target is not None else []
+        else:
+            candidates = [
+                handler for key, handler in self._active_connections.items()
+                if len(parts := key.rsplit(":", 2)) == 3 and parts[:2] == [user_id, channel_type]
+            ]
 
         for handler in candidates:
             try:

@@ -399,19 +399,17 @@ class WeComHandler(ChannelHandler):
         if not self._is_websocket_connected():
             return False
 
-        current_bot_id = str(self.config.get("bot_id") or "").strip()
-        target_bot_id = str(config.get("bot_id") or "").strip()
-        current_secret = str(
-            self.config.get("bot_secret") or self.config.get("secret") or ""
-        ).strip()
-        target_secret = str(
-            config.get("bot_secret") or config.get("secret") or ""
-        ).strip()
-        if not current_bot_id or not target_bot_id or not current_secret or not target_secret:
+        # Match exactly what WSClient receives, including whitespace.
+        current_id = self.config.get("bot_id")
+        target_id = config.get("bot_id")
+        current_secret = self.config.get("bot_secret") or self.config.get("secret")
+        target_secret = config.get("bot_secret") or config.get("secret")
+        values = (current_id, target_id, current_secret, target_secret)
+        if not all(isinstance(value, str) and value for value in values):
             return False
         return (
-            hmac.compare_digest(current_bot_id, target_bot_id)
-            and hmac.compare_digest(current_secret, target_secret)
+            hmac.compare_digest(current_id.encode(), target_id.encode())
+            and hmac.compare_digest(current_secret.encode(), target_secret.encode())
         )
 
     async def _verify_websocket_credentials(self, config: Dict[str, Any]) -> bool:
