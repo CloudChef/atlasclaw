@@ -205,7 +205,14 @@ async def _list_db_runtime_user_ids(db_initialized: bool) -> set[str]:
         return set()
     try:
         async with get_db_manager().get_session() as session:
-            users, _ = await UserService.list_all(session, page=1, page_size=1000)
+            users = []
+            page = 1
+            while True:
+                batch, total = await UserService.list_all(session, page=page, page_size=1000)
+                users.extend(batch)
+                if not batch or len(users) >= total:
+                    break
+                page += 1
     except Exception as exc:
         print(f"[AtlasClaw] Warning: Failed to load runtime users from database: {exc}")
         return set()
@@ -237,7 +244,8 @@ async def _collect_runtime_user_ids(
     user_ids: set[str] = set()
     user_ids.update(_list_workspace_runtime_user_ids(workspace_path))
     user_ids.update(await _list_db_runtime_user_ids(db_initialized))
-    user_ids.update(_list_active_channel_runtime_user_ids(channel_manager))
+    if not db_initialized:
+        user_ids.update(_list_active_channel_runtime_user_ids(channel_manager))
     return sorted(
         user_id
         for user_id in user_ids
@@ -320,6 +328,9 @@ async def lifespan(app: FastAPI):
     
     if db_initialized:
         await ensure_default_local_admin(config)
+        if db_config.db_type == "sqlite":
+            async with get_db_manager().get_session() as session:
+                await ChannelConfigService.backfill_local_owners(session)
 
     # Register built-in channel handlers (enterprise messaging platforms)
     ChannelRegistry.register("feishu", FeishuHandler)
@@ -924,71 +935,9 @@ async def lifespan(app: FastAPI):
         except asyncio.CancelledError:
             pass
 
-    async def start_enabled_connections(db_ready: bool):
-        """Start enabled connections owned by this runtime node."""
-        if not db_ready:
-            print("[AtlasClaw] Skipping channel auto-start: database not initialized")
-            return
-        try:
-            if _channel_manager.ha_enabled:
-                assert _channel_manager.runtime_node_id is not None
-                async with get_db_manager().get_session() as session:
-                    owned_channels = await ChannelConfigService.list_active_by_runtime_node(
-                        session,
-                        _channel_manager.runtime_node_id,
-                    )
-                for channel in owned_channels:
-                    print(
-                        f"[AtlasClaw] Starting owned channel connection: "
-                        f"{channel.user_id}/{channel.type}/{channel.id}"
-                    )
-                    success = await _channel_manager.initialize_connection(
-                        channel.user_id,
-                        channel.type,
-                        channel.id,
-                    )
-                    if not success:
-                        print(
-                            f"[AtlasClaw] Failed to start owned channel: "
-                            f"{channel.user_id}/{channel.type}/{channel.id}"
-                        )
-                return
-
-            user_ids = await _collect_runtime_user_ids(
-                workspace_path,
-                db_initialized=db_ready,
-                channel_manager=_channel_manager,
-            )
-            for user_id in user_ids:
-                connections = await _channel_manager.get_user_connections_async(user_id)
-                for conn in connections:
-                    if conn.get("enabled"):
-                        channel_type = conn.get("channel_type")
-                        connection_id = conn.get("id")
-                        print(
-                            f"[AtlasClaw] Starting channel connection: "
-                            f"{user_id}/{channel_type}/{connection_id}"
-                        )
-                        success = await _channel_manager.initialize_connection(
-                            user_id,
-                            channel_type,
-                            connection_id,
-                        )
-                        if success:
-                            print(
-                                f"[AtlasClaw] Channel connection started: "
-                                f"{user_id}/{channel_type}/{connection_id}"
-                            )
-                        else:
-                            print(
-                                f"[AtlasClaw] Failed to start channel: "
-                                f"{user_id}/{channel_type}/{connection_id}"
-                            )
-        except Exception as e:
-            print(f"[AtlasClaw] Error starting channel connections: {e}")
-
     await _start_heartbeat_loop()
-    asyncio.create_task(start_enabled_connections(db_initialized))
+    if db_initialized:
+        asyncio.create_task(_channel_manager.start_enabled_connections())
 
 
     webhook_manager = WebhookDispatchManager(

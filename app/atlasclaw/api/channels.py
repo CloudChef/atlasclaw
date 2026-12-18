@@ -994,8 +994,9 @@ async def validate_config(
         raise HTTPException(status_code=404, detail=f"Channel type not found: {channel_type}")
     ensure_channel_type_access(authz, channel_type)
 
+    user_id = _resolve_channel_owner_id(authz)
     try:
-        normalized_config = _normalize_channel_config(_resolve_channel_owner_id(authz), data.config)
+        normalized_config = _normalize_channel_config(user_id, data.config)
     except ValueError as exc:
         return ValidationResponse(valid=False, errors=[str(exc)])
     if manager.ha_enabled:
