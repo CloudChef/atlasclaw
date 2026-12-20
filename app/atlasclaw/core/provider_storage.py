@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator, Mapping, Optional, Sequence
 
-from sqlalchemy import ForeignKeyConstraint, Index, Integer, MetaData, String, Table, UniqueConstraint, and_, delete, exists, func, insert, or_, select, text, update
+from sqlalchemy import ForeignKeyConstraint, Index, Integer, MetaData, String, Table, Text, UniqueConstraint, and_, delete, exists, func, insert, or_, select, text, update
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 from sqlalchemy.schema import CreateColumn
 from sqlalchemy.sql.schema import Column
@@ -804,6 +804,28 @@ class ProviderDatabase:
                         index_name = _bounded_identifier(f"ac_{hashlib.sha256(self.provider_type.encode()).hexdigest()[:10]}_{operation.get('name') or 'idx'}")
                         index = Index(index_name, *(table.c[column] for column in columns), table.c.instance_namespace, unique=unique)
                         await connection.run_sync(lambda conn, idx=index: idx.create(conn, checkfirst=True))
+                    elif op == "widen_text_column":
+                        name = str(operation.get("column") or "")
+                        column = table.c.get(name)
+                        if column is None or column.primary_key or column.foreign_keys:
+                            raise ProviderSchemaError("widen_text_column must name a non-key model column")
+                        if not isinstance(column.type, Text):
+                            raise ProviderSchemaError("widen_text_column only supports Text model columns")
+                        if getattr(connection.dialect, "name", "") in {"mysql", "mariadb"}:
+                            present = await connection.run_sync(
+                                lambda conn, t=table: {
+                                    c["name"] for c in __import__("sqlalchemy").inspect(conn).get_columns(t.name)
+                                }
+                            )
+                            if name in present:
+                                preparer = connection.dialect.identifier_preparer
+                                ddl = CreateColumn(column).compile(
+                                    dialect=connection.dialect,
+                                    compile_kwargs={"literal_binds": True},
+                                )
+                                await connection.exec_driver_sql(
+                                    f"ALTER TABLE {preparer.quote(table.name)} MODIFY COLUMN {ddl}"
+                                )
                     else:
                         raise ProviderSchemaError("Unsupported provider migration operation")
             await connection.execute(update(ledger).where(
