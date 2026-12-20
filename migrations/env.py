@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from logging.config import fileConfig
+from urllib.parse import quote_plus
 
 from alembic import context
 from sqlalchemy import pool
@@ -15,7 +16,7 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 
 # Import models to ensure they are registered with Base.metadata
 from app.atlasclaw.db.models import Base
-from app.atlasclaw.core.config import get_config
+import app.atlasclaw.core.config as core_config
 from app.atlasclaw.db.database import build_mysql_connect_args, _resolve_mysql_tls
 
 # this is the Alembic Config object, which provides
@@ -31,49 +32,61 @@ if config.config_file_name is not None:
 target_metadata = Base.metadata
 
 
+def _build_mysql_alembic_url(user: str, password: str, host: str, port: int, database: str, charset: str) -> str:
+    if not host or not database or not user:
+        raise ValueError("MySQL host, user, and database must be configured in atlasclaw.json")
+    enc_user = quote_plus(str(user))
+    enc_pwd = quote_plus(str(password or ""))
+    enc_db = quote_plus(str(database))
+    enc_charset = quote_plus(str(charset or "utf8mb4"))
+    return f"mysql+aiomysql://{enc_user}:{enc_pwd}@{host}:{int(port or 3306)}/{enc_db}?charset={enc_charset}"
+
+
 def get_url() -> str:
     """Get database URL from configuration."""
     try:
-        atlasclaw_config = get_config()
-        db_config = atlasclaw_config.database
-
-        if db_config is None:
-            raise ValueError("database config is not set in atlasclaw.json")
-
-        if hasattr(db_config, "get"):
-            # Dict format
-            db_type = db_config.get("type", "sqlite")
-            if db_type == "sqlite":
-                path = db_config.get("sqlite", {}).get("path", "./data/atlasclaw.db")
-                return f"sqlite+aiosqlite:///{path}"
-            elif db_type == "mysql":
-                mysql = db_config.get("mysql", {})
-                return (
-                    f"mysql+aiomysql://{mysql.get('user')}:{mysql.get('password')}"
-                    f"@{mysql.get('host')}:{mysql.get('port', 3306)}/{mysql.get('database')}"
-                    f"?charset={mysql.get('charset', 'utf8mb4')}"
-                )
-        else:
-            # Pydantic model format (config_schema.DatabaseConfig)
-            # mysql/sqlite are nested sub-models, NOT flat attributes like mysql_user/mysql_host
-            db_type = getattr(db_config, "type", "sqlite")
-            if db_type == "sqlite":
-                sqlite_cfg = getattr(db_config, "sqlite", None)
-                path = getattr(sqlite_cfg, "path", "./data/atlasclaw.db") if sqlite_cfg else "./data/atlasclaw.db"
-                return f"sqlite+aiosqlite:///{path}"
-            elif db_type == "mysql":
-                mysql_cfg = getattr(db_config, "mysql", None)
-                if mysql_cfg is None:
-                    raise ValueError("MySQL config section is missing in atlasclaw.json")
-                return (
-                    f"mysql+aiomysql://{mysql_cfg.user}:{mysql_cfg.password}"
-                    f"@{mysql_cfg.host}:{mysql_cfg.port}/{mysql_cfg.database}"
-                    f"?charset={mysql_cfg.charset}"
-                )
+        atlasclaw_config = core_config.get_config()
     except Exception:
-        pass
+        atlasclaw_config = None
 
-    # Fallback to alembic.ini setting
+    if atlasclaw_config is not None:
+        db_config = getattr(atlasclaw_config, "database", None)
+        if db_config is not None:
+            if hasattr(db_config, "get"):
+                db_type = db_config.get("type", "sqlite")
+                if db_type == "sqlite":
+                    path = db_config.get("sqlite", {}).get("path", "./data/atlasclaw.db")
+                    return f"sqlite+aiosqlite:///{path}"
+                if db_type == "mysql":
+                    mysql = db_config.get("mysql") or {}
+                    return _build_mysql_alembic_url(
+                        user=str(mysql.get("user") or ""),
+                        password=str(mysql.get("password") or ""),
+                        host=str(mysql.get("host") or ""),
+                        port=int(mysql.get("port") or 3306),
+                        database=str(mysql.get("database") or ""),
+                        charset=str(mysql.get("charset") or "utf8mb4"),
+                    )
+            else:
+                db_type = getattr(db_config, "type", "sqlite")
+                if db_type == "sqlite":
+                    sqlite_cfg = getattr(db_config, "sqlite", None)
+                    path = getattr(sqlite_cfg, "path", "./data/atlasclaw.db") if sqlite_cfg else "./data/atlasclaw.db"
+                    return f"sqlite+aiosqlite:///{path}"
+                if db_type == "mysql":
+                    mysql_cfg = getattr(db_config, "mysql", None)
+                    if mysql_cfg is None:
+                        raise ValueError("MySQL config section is missing in atlasclaw.json")
+                    return _build_mysql_alembic_url(
+                        user=str(mysql_cfg.user or ""),
+                        password=str(mysql_cfg.password or ""),
+                        host=str(mysql_cfg.host or ""),
+                        port=int(mysql_cfg.port or 3306),
+                        database=str(mysql_cfg.database or ""),
+                        charset=str(mysql_cfg.charset or "utf8mb4"),
+                    )
+
+    # Fallback to alembic.ini setting only when runtime config is absent
     return config.get_main_option("sqlalchemy.url", "sqlite+aiosqlite:///./data/atlasclaw.db")
 
 

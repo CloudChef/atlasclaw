@@ -98,6 +98,7 @@ async def run_alembic_upgrade(db_config: DatabaseConfig) -> None:
 
     def _upgrade() -> None:
         alembic_cfg = AlembicConfig(str(alembic_ini_path))
+        alembic_cfg.set_main_option("script_location", str(alembic_ini_path.parent / "migrations"))
         alembic_cfg.set_main_option("sqlalchemy.url", db_config.get_connection_url())
         command.upgrade(alembic_cfg, "head")
 
