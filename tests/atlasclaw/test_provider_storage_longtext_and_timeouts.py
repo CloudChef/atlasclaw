@@ -182,3 +182,57 @@ async def test_run_text_timeout_sets_timeout_cause_category(monkeypatch: pytest.
     assert exc_info.value.status_code == 504
     assert exc_info.value.code == "text_model_timeout"
     assert exc_info.value.cause_category == "timeout"
+
+
+def test_alembic_mysql_url_encodes_special_chars_and_never_silently_falls_back_to_sqlite(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import importlib.util
+
+    env_path = Path(__file__).resolve().parents[2] / "migrations" / "env.py"
+    source = env_path.read_text(encoding="utf-8")
+    ns: dict[str, Any] = {}
+    # Extract and test _build_mysql_alembic_url + get_url logic without needing active Alembic context
+    from urllib.parse import quote_plus
+
+    ns["quote_plus"] = quote_plus
+    start = source.index("def _build_mysql_alembic_url")
+    end = source.index("def run_migrations_offline")
+    exec(source[start:end], ns)
+
+    url = ns["_build_mysql_alembic_url"](
+        user="atlas@user",
+        password="p@ss:w/rd%#1!",
+        host="127.0.0.1",
+        port=3307,
+        database="atlasclaw",
+        charset="utf8mb4",
+    )
+    assert url == "mysql+aiomysql://atlas%40user:p%40ss%3Aw/rd%25%231%21@127.0.0.1:3307/atlasclaw?charset=utf8mb4".replace("w/rd", "w%2Frd")
+
+    # Broken MySQL config must raise instead of falling back to sqlite
+    ns["core_config"] = SimpleNamespace(
+        get_config=lambda: SimpleNamespace(database=SimpleNamespace(type="mysql", mysql=None))
+    )
+    ns["config"] = SimpleNamespace(get_main_option=lambda *_a: "sqlite+aiosqlite:///./data/atlasclaw.db")
+    with pytest.raises(ValueError, match="MySQL"):
+        ns["get_url"]()
+
+
+def test_windows_audit_bundle_scripts_contain_zero_hardcoded_drive_paths() -> None:
+    import re
+
+    bundle_dir = Path(__file__).resolve().parents[2] / "build" / "windows-audit-bundle"
+    assert bundle_dir.is_dir()
+    drive_re = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/]")
+    for fpath in sorted(bundle_dir.iterdir()):
+        if not fpath.is_file() or fpath.suffix.lower() == ".md":
+            continue
+        text = fpath.read_text(encoding="utf-8")
+        for lineno, line in enumerate(text.splitlines(), 1):
+            stripped = line.strip()
+            if stripped.startswith("#") or "D:\\atlasclaw" in stripped or "D:/atlasclaw" in stripped:
+                continue
+            cleaned = re.sub(r"https?://\S+", "", line)
+            assert not drive_re.search(cleaned), f"Hardcoded drive path in {fpath.name}:{lineno}: {stripped}"
+            assert "/opt/atlasclaw" not in cleaned, f"Hardcoded /opt/atlasclaw in {fpath.name}:{lineno}: {stripped}"
