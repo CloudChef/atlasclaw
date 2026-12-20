@@ -927,7 +927,11 @@ class ProviderVisualRuntime:
                 )
         except TimeoutError as exc:
             raise ProviderHttpRuntimeError(
-                "Provider text model operation timed out", status_code=504, code="text_model_timeout"
+                "Provider text model operation timed out",
+                status_code=504,
+                code="text_model_timeout",
+                cause_category="timeout",
+                exception_chain=_safe_exception_chain(exc),
             ) from exc
         except ProviderHttpRuntimeError:
             raise

@@ -15,6 +15,7 @@ import anyio
 import asyncio
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
+from starlette.requests import ClientDisconnect
 from starlette.responses import JSONResponse, Response, StreamingResponse
 
 from app.atlasclaw.api.deps_context import get_api_context
@@ -344,6 +345,14 @@ async def dispatch_provider_http_request(
                 status_code=route.success_status,
                 response_mode=route.response,
             )
+    except ClientDisconnect:
+        logger.info(
+            "Client disconnected during provider HTTP request: provider=%s method=%s route=%s",
+            provider_ref,
+            request.method,
+            route.path,
+        )
+        return Response(status_code=499)
     except HTTPException:
         raise
     except Exception as exc:
