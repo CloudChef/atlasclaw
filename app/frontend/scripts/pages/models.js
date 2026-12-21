@@ -236,8 +236,16 @@ function getBadgeText(config) {
   return version ? `${firstChar}${version}` : firstChar
 }
 
-// Debounce timer for API key input
+// Provider and API key changes share one pending catalog refresh.
 let fetchDebounceTimer = null
+let modelFetchController = null
+let verifyRequest = 0
+
+function cancelModelFetch() {
+  clearTimeout(fetchDebounceTimer)
+  modelFetchController?.abort()
+  modelFetchController = null
+}
 
 // Event listener references for cleanup
 let eventListeners = []
@@ -566,32 +574,22 @@ async function loadProviderData() {
 
 // ========== Fetch Models from Provider API ==========
 
-async function fetchModelsFromProvider(silent = false) {
+async function fetchModelsFromProvider() {
   const provider = containerRef?.querySelector('#modelProvider')?.value
   const apiKey = containerRef?.querySelector('#modelApiKey')?.value?.trim()
   const baseUrl = containerRef?.querySelector('#modelBaseUrl')?.value?.trim()
 
-  if (!provider || provider === 'custom') {
-    if (!silent) showToast(t('model.providerRequired'), 'error')
-    return
-  }
+  if (!provider || provider === 'custom') return
 
-  // Show loading state on model select
   const modelSelect = containerRef?.querySelector('#modelModelId')
-  if (modelSelect) {
-    modelSelect.disabled = true
-    // Add loading option at the beginning
-    const loadingOption = document.createElement('option')
-    loadingOption.value = '__loading__'
-    loadingOption.textContent = t('model.loadingModels')
-    loadingOption.disabled = true
-    modelSelect.insertBefore(loadingOption, modelSelect.firstChild)
-    modelSelect.value = '__loading__'
-  }
+  modelFetchController?.abort()
+  modelFetchController = new AbortController()
+  const { signal } = modelFetchController
 
   try {
     const res = await fetch(buildApiUrl('/api/providers/fetch-models'), {
       method: 'POST',
+      signal,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ provider, base_url: baseUrl, api_key: apiKey })
     })
@@ -599,9 +597,7 @@ async function fetchModelsFromProvider(silent = false) {
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     const data = await res.json()
 
-    // Get current model ID to preserve selection
-    const currentModelId = containerRef?.querySelector('#modelModelIdCustom')?.value?.trim() ||
-      (modelSelect?.value && modelSelect.value !== '__loading__' && modelSelect.value !== '__custom__' ? modelSelect.value : '')
+    if (signal.aborted || data.source !== 'api') return
 
     if (data.models && data.models.length > 0) {
       // MERGE with static preset list
@@ -619,30 +615,11 @@ async function fetchModelsFromProvider(silent = false) {
         localStorage.setItem('atlasclaw_fetched_models', JSON.stringify(cached))
       } catch (e) { /* ignore storage errors */ }
 
-      // Rebuild dropdown
-      updateModelIdOptions(provider, currentModelId)
-
-      if (!silent) {
-        showToast(t('model.fetchSuccess'), 'success')
-      }
-    } else if (!silent) {
-      showToast(t('model.noModelsFound'), 'warning')
+      // Keep the latest choice, including changes made while the request was pending.
+      updateModelIdOptions(provider, modelSelect?.value)
     }
   } catch (error) {
-    console.error('[ModelsPage] Failed to fetch models:', error)
-    if (!silent) {
-      showToast(error.message, 'error')
-    }
-    // Silent mode: just restore the dropdown without fetched models
-    const currentModelId = containerRef?.querySelector('#modelModelIdCustom')?.value?.trim() || ''
-    updateModelIdOptions(provider, currentModelId)
-  } finally {
-    if (modelSelect) {
-      modelSelect.disabled = false
-      // Remove loading option if still present
-      const loadingOption = modelSelect.querySelector('option[value="__loading__"]')
-      if (loadingOption) loadingOption.remove()
-    }
+    if (!signal.aborted) console.error('[ModelsPage] Failed to fetch models:', error)
   }
 }
 
@@ -651,9 +628,13 @@ async function fetchModelsFromProvider(silent = false) {
 function updateModelIdOptions(provider, currentValue) {
   const select = containerRef?.querySelector('#modelModelId')
   const customInput = containerRef?.querySelector('#modelModelIdCustom')
-  if (!select) return
+  if (!select || !customInput) return
 
   const models = PROVIDER_MODELS[provider] || []
+  // Match a saved ID against the refreshed catalog without interrupting manual input.
+  if (currentValue === '__custom__' && document.activeElement !== customInput) {
+    currentValue = customInput.value.trim() || '__custom__'
+  }
 
   // Build options
   let html = `<option value="" disabled>${t('model.modelIdPlaceholder')}</option>`
@@ -663,20 +644,10 @@ function updateModelIdOptions(provider, currentValue) {
   html += `<option value="__custom__">${t('model.customModelId')}</option>`
   select.innerHTML = html
 
-  // If currentValue exists but not in the list, select custom and show input
-  if (currentValue && !models.includes(currentValue) && currentValue !== '__custom__') {
-    select.value = '__custom__'
-    customInput.style.display = 'block'
-    customInput.value = currentValue
-  } else if (currentValue && models.includes(currentValue)) {
-    select.value = currentValue
-    customInput.style.display = 'none'
-    customInput.value = ''
-  } else {
-    select.value = ''
-    customInput.style.display = 'none'
-    customInput.value = ''
-  }
+  const custom = currentValue === '__custom__' || (currentValue && !models.includes(currentValue))
+  select.value = custom ? '__custom__' : currentValue || ''
+  customInput.style.display = custom ? 'block' : 'none'
+  if (currentValue !== '__custom__') customInput.value = custom ? currentValue : ''
 }
 
 // ========== API Key Required ==========
@@ -1020,6 +991,7 @@ function bindListEvents(container) {
 // ========== View Switching ==========
 
 function showFormView(isEdit = false, configData = null) {
+  cancelModelFetch()
   const listPage = containerRef?.querySelector('.model-list-page')
   const formPage = containerRef?.querySelector('.model-form-page')
 
@@ -1048,6 +1020,8 @@ function showFormView(isEdit = false, configData = null) {
 }
 
 function showListView() {
+  cancelModelFetch()
+  clearVerifyStatus()
   const listPage = containerRef?.querySelector('.model-list-page')
   const formPage = containerRef?.querySelector('.model-form-page')
 
@@ -1248,6 +1222,7 @@ async function saveModelConfig() {
 }
 
 function clearVerifyStatus() {
+  verifyRequest += 1
   const statusEl = containerRef?.querySelector('#modelVerifyStatus')
   if (!statusEl) return
   statusEl.hidden = true
@@ -1295,6 +1270,7 @@ async function testModelConnection() {
     btnTest.textContent = translateIfExists('model.testingConnection') || 'Testing...'
   }
   clearVerifyStatus()
+  const request = verifyRequest
 
   try {
     const result = await verifyModelConfigApi({
@@ -1305,7 +1281,7 @@ async function testModelConnection() {
       api_key: apiKey,
       api_type: apiType
     })
-    if (!mounted || !containerRef) return
+    if (!mounted || request !== verifyRequest) return
     if (result?.ok) {
       const successText = `${t('model.connectionSuccess') || 'Connection successful!'} (${result.latency_ms || 0} ms)`
       setVerifyStatus('success', successText)
@@ -1316,7 +1292,7 @@ async function testModelConnection() {
       showToast(failReason, 'error')
     }
   } catch (error) {
-    if (!mounted || !containerRef) return
+    if (!mounted || request !== verifyRequest) return
     setVerifyStatus('error', error.message)
     showToast(error.message, 'error')
   } finally {
@@ -1458,6 +1434,8 @@ function bindEvents() {
   const providerSelect = containerRef?.querySelector('#modelProvider')
   if (providerSelect) {
     const handler = (e) => {
+      cancelModelFetch()
+      clearVerifyStatus()
       // Update API Key required indicator
       updateApiKeyRequired(e.target.value)
       syncProviderEndpoint(e.target.value)
@@ -1470,12 +1448,7 @@ function bindEvents() {
       const hasPublicCatalog = provider === 'opencode' || provider === 'openrouter'
       if (provider && provider !== 'custom' && ((apiKey && apiKey.length >= 8) || hasPublicCatalog)) {
         // Auto-fetch with slight delay to let UI update first
-        setTimeout(() => {
-          if (!mounted || !containerRef) return
-          const currentSelect = containerRef.querySelector('#modelModelId')
-          if (currentSelect?.value === '__custom__') return
-          fetchModelsFromProvider(true)
-        }, 200)
+        fetchDebounceTimer = setTimeout(fetchModelsFromProvider, 200)
       }
     }
     providerSelect.addEventListener('change', handler)
@@ -1486,14 +1459,13 @@ function bindEvents() {
   const apiKeyInput = containerRef?.querySelector('#modelApiKey')
   if (apiKeyInput) {
     const handler = function() {
-      clearTimeout(fetchDebounceTimer)
+      cancelModelFetch()
+      clearVerifyStatus()
       const provider = containerRef?.querySelector('#modelProvider')?.value
       const apiKey = this.value?.trim()
       // Only auto-fetch for non-custom providers with a valid-looking API key
       if (provider && provider !== 'custom' && apiKey && apiKey.length >= 8) {
-        fetchDebounceTimer = setTimeout(() => {
-          fetchModelsFromProvider(true) // silent mode - no toast on success
-        }, 800) // 800ms debounce
+        fetchDebounceTimer = setTimeout(fetchModelsFromProvider, 800)
       }
     }
     apiKeyInput.addEventListener('input', handler)
@@ -1504,6 +1476,7 @@ function bindEvents() {
   const modelIdSelect = containerRef?.querySelector('#modelModelId')
   if (modelIdSelect) {
     const handler = (e) => {
+      clearVerifyStatus()
       const customInput = containerRef?.querySelector('#modelModelIdCustom')
       if (e.target.value === '__custom__') {
         customInput.style.display = 'block'
@@ -1515,6 +1488,12 @@ function bindEvents() {
     }
     modelIdSelect.addEventListener('change', handler)
     eventListeners.push({ el: modelIdSelect, type: 'change', handler })
+  }
+
+  for (const [id, type] of [['modelModelIdCustom', 'input'], ['modelBaseUrl', 'input'], ['modelApiType', 'change']]) {
+    const el = containerRef?.querySelector('#' + id)
+    el?.addEventListener(type, clearVerifyStatus)
+    eventListeners.push({ el, type, handler: clearVerifyStatus })
   }
 
   // Close delete dialog on backdrop click
@@ -1633,11 +1612,7 @@ export async function unmount() {
   sidebarController?.abort()
   usageController = null
   sidebarController = null
-  // Clear debounce timer
-  if (fetchDebounceTimer) {
-    clearTimeout(fetchDebounceTimer)
-    fetchDebounceTimer = null
-  }
+  cancelModelFetch()
 
   // Remove event listeners
   eventListeners.forEach(({ el, type, handler }) => {
