@@ -899,6 +899,38 @@ class ChannelManager:
             )
         return items
 
+    async def has_healthy_matching_connection(
+        self,
+        channel_type: str,
+        config: Dict[str, Any],
+        *,
+        user_id: Optional[str] = None,
+        connection_id: Optional[str] = None,
+    ) -> bool:
+        """Return True if an active, healthy connection already validates this config."""
+        if not user_id:
+            return False
+        if connection_id is not None:
+            target = self._active_connections.get(f"{user_id}:{channel_type}:{connection_id}")
+            candidates = [target] if target is not None else []
+        else:
+            candidates = [
+                handler for key, handler in self._active_connections.items()
+                if len(parts := key.rsplit(":", 2)) == 3 and parts[:2] == [user_id, channel_type]
+            ]
+
+        for handler in candidates:
+            try:
+                if handler.matches_live_connection_config(config) and await handler.health_check():
+                    return True
+            except Exception:
+                logger.debug(
+                    "Failed checking live connection match for channel %s",
+                    channel_type,
+                    exc_info=True,
+                )
+        return False
+
     async def probe_connection(
         self,
         user_id: str,
