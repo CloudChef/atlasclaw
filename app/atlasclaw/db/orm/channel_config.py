@@ -13,7 +13,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.atlasclaw.core.encryption import encrypt_json, decrypt_json, FORMAT_PREFIX
-from app.atlasclaw.db.models import ChannelModel
+from app.atlasclaw.db.models import ChannelModel, ChannelProvisioningSessionModel, UserModel
 from app.atlasclaw.db.schemas import ChannelCreate, ChannelUpdate
 
 logger = logging.getLogger(__name__)
@@ -45,6 +45,29 @@ def _decrypt_config(config: Any) -> dict[str, Any]:
 
 class ChannelConfigService:
     """Service operations for Channel configuration."""
+
+    @staticmethod
+    async def backfill_local_owners(session: AsyncSession) -> None:
+        """Repair legacy SQLite usernames without reassigning existing owner IDs."""
+        for model in (ChannelModel, ChannelProvisioningSessionModel):
+            local_id = select(UserModel.id).where(
+                UserModel.auth_type == "local", UserModel.username == model.user_id
+            ).correlate(model)
+            await session.execute(
+                update(model)
+                .where(~model.user_id.in_(select(UserModel.id)), local_id.exists())
+                .values(user_id=local_id.scalar_subquery())
+                .execution_options(synchronize_session=False)
+            )
+
+    @staticmethod
+    async def list_enabled_with_owner(session: AsyncSession) -> list[ChannelModel]:
+        """Return enabled channels for active accounts without workspace filtering."""
+        result = await session.scalars(
+            select(ChannelModel).join(UserModel, ChannelModel.user_id == UserModel.id)
+            .where(ChannelModel.is_active.is_(True), UserModel.is_active.is_(True))
+        )
+        return list(result)
 
     @staticmethod
     async def create(

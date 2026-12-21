@@ -620,7 +620,8 @@ class TestChannelManager:
         assert first_key == "agent:main:user:owner-1:dingtalk:conn-1:group:group-42"
 
     @pytest.mark.asyncio
-    async def test_process_message_async_resolves_provider_tokens_for_connection_owner(self):
+    @pytest.mark.parametrize("local_owner", [False, True])
+    async def test_process_message_async_resolves_provider_tokens_for_connection_owner(self, local_owner):
         """Channel turns should resolve provider tokens from the connection owner settings."""
         clear_provider_schema_definitions()
         register_provider_schema_definition(
@@ -657,6 +658,7 @@ class TestChannelManager:
                 skill_registry=SkillRegistry(),
                 provider_instances={
                     "smartcmp": {
+                        "private": {"base_url": "https://private.example.test"},
                         "cmp": {
                             "base_url": "https://cmp.example.test",
                             "auth_type": "user_token",
@@ -668,7 +670,8 @@ class TestChannelManager:
             manager.set_session_manager_router(ctx.session_manager_router)
             handler = WebSocketHandler({})
             handler.send_message = AsyncMock(return_value=SendResult(success=True))
-            manager._active_connections["user-123:websocket:conn-123"] = handler
+            owner_id = "db-id" if local_owner else "user-123"
+            manager._active_connections[f"{owner_id}:websocket:conn-123"] = handler
 
             captured = {}
 
@@ -689,15 +692,32 @@ class TestChannelManager:
                 metadata={"chat_type": "p2p"},
             )
 
-            with patch("app.atlasclaw.api.deps_context.get_api_context", return_value=ctx):
+            owner = SimpleNamespace(id=owner_id, auth_type="local", username="user-123",
+                                    is_active=True, display_name=None)
+            authz = SimpleNamespace(
+                db_user=owner, role_identifiers=["member"],
+                permissions={"providers": {"provider_permissions": [
+                    {"provider_type": "smartcmp", "instance_name": "cmp", "allowed": True}
+                ]}},
+            )
+            with (
+                patch("app.atlasclaw.api.deps_context.get_api_context", return_value=ctx),
+                patch("app.atlasclaw.db.get_db_manager") as db,
+                patch("app.atlasclaw.db.orm.user.UserService.get_by_id", return_value=owner),
+                patch("app.atlasclaw.auth.guards.resolve_authorization_context", return_value=authz),
+            ):
+                db.return_value.is_initialized = local_owner
                 await manager._process_message_async(
-                    "user-123",
+                    owner_id,
                     "websocket",
                     "conn-123",
                     message,
                 )
 
             deps = captured["deps"]
+            if local_owner:
+                assert deps.extra["_authorization_context"] is authz
+                assert "private" not in deps.extra["provider_instances"]["smartcmp"]
             provider_config = deps.extra["provider_config"]["smartcmp"]["cmp"]
             assert provider_config["user_token"] == "owner-user-token"
             assert deps.extra["provider_instances"]["smartcmp"]["cmp"] == provider_config
