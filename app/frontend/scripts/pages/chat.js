@@ -7,16 +7,17 @@
  */
 
 import { initSession, getSessionKey, setSessionKey, validateChatSessionCandidate } from '../session-manager.js?v=36'
-import { initChat, activateSession, abortCurrentStream, getCurrentAgentInfo, focusChatInput, cancelChatInputFocusRetry } from '../chat-ui.js?v=52'
+import { initChat, activateSession, abortCurrentStream, getCurrentAgentInfo, focusChatInput, cancelChatInputFocusRetry } from '../chat-ui.js?v=53'
 import { listSessions, deleteSession, getAgentModelStatus } from '../api-client.js?v=33'
 import { buildAppUrl } from '../config.js'
 import { translateIfExists } from '../i18n.js'
 import { updateHeaderTitleText } from '../components/header.js?v=27'
 import { restoreInputFocus } from '../dom-utils.js?v=27'
-import { EmbedContextController } from '../embed/context-controller.js?v=52'
+import { EmbedContextController } from '../embed/context-controller.js?v=53'
 
 let chatElement = null
 let mounted = false
+let mountGeneration = 0
 let currentSessionKey = null
 let sessionsCache = []
 let searchQuery = ''
@@ -86,6 +87,8 @@ function buildSessionDraftTitle(messageText) {
 }
 
 export async function mount(container) {
+  const generation = ++mountGeneration
+  const isCurrent = () => generation === mountGeneration
   pageContainer = container
   conversationHasVisibleMessages = false
   modelReadinessState = { modelReady: true, canConfigureModels: false }
@@ -123,8 +126,10 @@ export async function mount(container) {
 
   try {
     await initSession()
+    if (!isCurrent()) return
     currentSessionKey = getSessionKey()
   } catch (error) {
+    if (!isCurrent()) return
     console.error('[ChatPage] Failed to initialize session:', error)
     container.innerHTML = '<div class="error-message">Failed to initialize session.</div>'
     return
@@ -150,6 +155,7 @@ export async function mount(container) {
     embedContextController.start()
   }
   await initChat(chatElement, {
+    isCurrent,
     onConversationStateChange: handleConversationStateChange,
     onUserTurnStarted: handleUserTurnStarted,
     onRunActivityChange: handleRunActivityChange,
@@ -157,9 +163,11 @@ export async function mount(container) {
     onModelNotConfigured: () => { void refreshModelReadiness() },
     getTurnContext: () => embedContextController?.getTurnContext() || null
   })
+  if (!isCurrent()) return
 
   currentAgentName = getCurrentAgentInfo()?.name || currentAgentName
   await Promise.all([loadSessions(), refreshModelReadiness()])
+  if (!isCurrent()) return
   mounted = true
   window.addEventListener('atlasclaw:active-chat-session-changed', handleExternalChatSessionChange)
   if (modelReadinessState.modelReady) {
@@ -168,13 +176,14 @@ export async function mount(container) {
 }
 
 export async function unmount() {
+  mountGeneration += 1
   window.removeEventListener('atlasclaw:active-chat-session-changed', handleExternalChatSessionChange)
   embedContextController?.destroy()
   embedContextController = null
   floatingToolbar?.remove()
   floatingToolbar = null
   cancelChatInputFocusRetry()
-  abortCurrentStream()
+  abortCurrentStream({ unmount: true })
   const sidebarContent = document.getElementById('sidebar-dynamic-content')
   if (sidebarContent) sidebarContent.innerHTML = ''
   pageContainer = null
@@ -387,13 +396,13 @@ async function handleSessionClick(event) {
   }
 
   pendingDeleteSessionKey = null
-  await switchActiveSession(nextKey)
-  syncHeaderTitle()
+  if (await switchActiveSession(nextKey)) syncHeaderTitle()
 }
 
 async function switchActiveSession(nextKey) {
+  const generation = mountGeneration
   const validatedKey = await validateChatSessionCandidate(nextKey)
-  if (!validatedKey) return false
+  if (!validatedKey || generation !== mountGeneration) return false
   embedContextController?.resetActionInteraction()
   abortCurrentStream()
   pendingDeleteSessionKey = null
@@ -401,6 +410,7 @@ async function switchActiveSession(nextKey) {
   currentSessionKey = validatedKey
   sessionsCache = filterVisibleSessions(sessionsCache)
   await activateSession(validatedKey)
+  if (generation !== mountGeneration || currentSessionKey !== validatedKey) return false
   ensureActiveSessionEntry()
   renderSidebarContent(document.getElementById('sidebar-dynamic-content'))
   return true
@@ -452,9 +462,10 @@ function handleConversationStateChange({ hasMessages, agentInfo }) {
 }
 
 async function refreshModelReadiness() {
+  const generation = mountGeneration
   try {
     const status = await getAgentModelStatus()
-    if (!pageContainer) return
+    if (generation !== mountGeneration || !pageContainer) return
     if (status && status.model_ready === false) {
       modelReadinessState = {
         modelReady: false,
@@ -467,6 +478,7 @@ async function refreshModelReadiness() {
       }
     }
   } catch (error) {
+    if (generation !== mountGeneration) return
     console.warn('[ChatPage] Failed to query model readiness:', error)
     modelReadinessState = { modelReady: true, canConfigureModels: false }
   }

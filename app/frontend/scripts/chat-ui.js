@@ -800,14 +800,20 @@ const FLOATING_CHAT_STYLES = `
 export async function initChat(element, callbacks = {}) {
   chatElement = element
   chatCallbacks = callbacks || {}
+  const isCurrent = callbacks?.isCurrent || (() => chatElement === element)
 
   try {
-    currentSessionKey = await initSession()
+    const sessionKey = await initSession()
+    if (!isCurrent()) return
+    currentSessionKey = sessionKey
   } catch (sessionError) {
+    if (!isCurrent()) return
     console.error('[ChatUI] Failed to initialize session:', sessionError)
   }
 
-  currentAgentInfo = await loadAgentInfo()
+  const agentInfo = await loadAgentInfo()
+  if (!isCurrent()) return
+  currentAgentInfo = agentInfo
   configureHandler(element)
   configureI18nAttributes(element)
   
@@ -819,6 +825,7 @@ export async function initChat(element, callbacks = {}) {
   setupUserMessageCopyActions(element)
   
   await activateSession(getSessionKey())
+  if (!isCurrent()) return
   setupUserMessageCopyActions(element)
   focusChatInput()
 
@@ -850,7 +857,7 @@ export async function activateSession(sessionKey) {
     currentSessionKey,
     activationGeneration
   )
-  if (hasHistory === null) {
+  if (hasHistory === null || activationGeneration !== sessionActivationGeneration) {
     return false
   }
   setSessionHasMessages(hasHistory)
@@ -4099,9 +4106,15 @@ async function handleStreamWithSignals(runId, signals, context) {
 }
 
 /**
- * Abort the active SSE stream and let the owning handler release timers before a session switch.
+ * Abort the stream on session switch. On unmount also invalidate pending history loads.
  */
-export function abortCurrentStream() {
+export function abortCurrentStream({ unmount = false } = {}) {
+  if (unmount) {
+    sessionActivationGeneration += 1
+    chatElement = null
+    chatCallbacks = {}
+    currentSessionKey = null
+  }
   pendingSubmissionCancel?.()
   cancelImageUpload()
   if (currentStreamHandler) {
