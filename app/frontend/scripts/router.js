@@ -77,6 +77,9 @@ export function createRouter(routes, options = {}) {
   // Current mounted page module (with unmount method)
   let currentPage = null
   let currentPath = ''
+  let navigationId = 0
+  let activeNavigation = 0
+  let unmounting = null
 
   function normalizeRoutePath(path) {
     const strippedPath = stripBasePath(String(path || '/').split(/[?#]/, 1)[0] || '/')
@@ -131,6 +134,7 @@ export function createRouter(routes, options = {}) {
       return
     }
 
+    const id = ++navigationId
     // Call before route hook
     if (onBeforeRoute) {
       try {
@@ -143,21 +147,28 @@ export function createRouter(routes, options = {}) {
       }
     }
 
-    // Unmount current page if exists
-    if (currentPage && typeof currentPage.unmount === 'function') {
-      try {
-        await currentPage.unmount()
-      } catch (err) {
-        console.error('[Router] Page unmount error:', err)
-      }
+    // A rejected navigation must not invalidate a pending, authorized page.
+    if (id < activeNavigation) return
+    activeNavigation = id
+    const previousPage = currentPage
+    currentPage = null
+    if (typeof previousPage?.unmount === 'function') {
+      unmounting = Promise.resolve().then(() => previousPage.unmount())
+        .catch(err => console.error('[Router] Page unmount error:', err))
+    }
+    if (unmounting) {
+      await unmounting
+      if (id !== activeNavigation) return
+      unmounting = null
     }
 
-    currentPage = null
     currentPath = normalizedPath
 
-    // Clear container
+    // A delayed mount may still write to its own node after the next navigation.
+    const pageContainer = contentContainer && document.createElement('div')
     if (contentContainer) {
-      contentContainer.innerHTML = ''
+      pageContainer.style.display = 'contents'
+      contentContainer.replaceChildren(pageContainer)
     }
 
     // Update browser history before mount so page modules see the target URL and query string
@@ -171,15 +182,18 @@ export function createRouter(routes, options = {}) {
     // Load page module via dynamic import
     try {
       const pageModule = await route.loader()
+      if (id !== activeNavigation) return
 
       // Mount new page
       if (pageModule && typeof pageModule.mount === 'function') {
         currentPage = pageModule
-        await pageModule.mount(contentContainer, { params, route, search: searchPart })
+        await pageModule.mount(pageContainer, { params, route, search: searchPart })
+        if (id !== activeNavigation) return
       } else {
         console.warn('[Router] Page module missing mount function:', normalizedPath)
       }
     } catch (err) {
+      if (id !== activeNavigation) return
       console.error('[Router] Failed to load page module:', err)
       if (contentContainer) {
         contentContainer.innerHTML = `<div class="error-message">Failed to load page</div>`

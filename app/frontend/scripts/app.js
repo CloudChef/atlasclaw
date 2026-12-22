@@ -9,7 +9,7 @@
  * Handles auth, i18n, layout rendering, and router setup.
  */
 
-import { createRouter } from './router.js?v=54'
+import { createRouter } from './router.js?v=55'
 import { installAuthFetchInterceptor, checkAuth } from './auth.js'
 import { loadConfig, stripBasePath, buildAppUrl } from './config.js'
 import { initI18n, updatePageTranslations, updateContainerTranslations } from './i18n.js'
@@ -28,7 +28,7 @@ import {
   canAccessProviderManagement
 } from './permissions.js'
 
-const SCRIPT_VERSION = '58'
+const SCRIPT_VERSION = '59'
 
 /**
  * Route table - lazy loaded page modules
