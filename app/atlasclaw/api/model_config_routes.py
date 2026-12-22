@@ -15,7 +15,8 @@ from typing import Any, Literal, Optional
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic_ai import Agent
+from pydantic_ai import Agent, UnexpectedModelBehavior, capture_run_messages
+from pydantic_ai.messages import ModelResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.atlasclaw.auth.guards import (
@@ -354,10 +355,26 @@ async def verify_model_config(
         ):
             model_instance = create_pydantic_model(candidate)
             probe_agent = Agent(model_instance)
-            await asyncio.wait_for(
-                probe_agent.run("Reply with OK.", model_settings={"max_tokens": 8}),
-                timeout=15.0,
-            )
+            with capture_run_messages() as messages:
+                try:
+                    await asyncio.wait_for(
+                        probe_agent.run("Reply with OK.", model_settings={"max_tokens": 32}),
+                        timeout=30.0,
+                    )
+                except UnexpectedModelBehavior:
+                    reply = messages[-1] if messages else None
+                    if not isinstance(reply, ModelResponse) or reply.finish_reason != "length":
+                        raise
+                    # Some providers report reasoning tokens without exposing the reasoning text.
+                    usage = reply.usage
+                    details = getattr(usage, "details", None) or {}
+                    if not (
+                        reply.thinking
+                        or (getattr(usage, "output_reasoning_tokens", None) or 0) > 0
+                        or (details.get("reasoning_tokens") or 0) > 0
+                        or (details.get("thoughts_tokens") or 0) > 0
+                    ):
+                        raise
         elapsed_ms = max(1, int((time.monotonic() - started) * 1000))
         return ModelConfigVerifyResponse(
             ok=True,
@@ -372,7 +389,7 @@ async def verify_model_config(
             latency_ms=elapsed_ms,
             resolved_model=model_id,
             error_code="timeout",
-            detail="Model connection timed out after 15s",
+            detail="Model connection timed out after 30s",
         )
     except Exception as exc:  # noqa: BLE001
         elapsed_ms = max(1, int((time.monotonic() - started) * 1000))
