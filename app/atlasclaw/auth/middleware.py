@@ -337,6 +337,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
             return response
         if str(payload.get("auth_type", "local")).strip() != "local":
             return response
+        # Keep authorized static modules cacheable without storing a renewed session.
+        if getattr(request.state, "versioned_ui_asset", False) and "set-cookie" not in response.headers:
+            return response
 
         jwt_cfg = self._auth_config.jwt.expanded()
         roles = payload.get("roles", [])
@@ -404,6 +407,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             return None
 
     def _clear_atlas_auth_cookies(self, request: Request, response: Response) -> None:
+        response.headers["Cache-Control"] = "no-store"
         config = getattr(request.app.state, "config", None)
         base_path = normalize_base_path(getattr(config, "base_path", ""))
         cookie_path = cookie_path_for_base_path(base_path)

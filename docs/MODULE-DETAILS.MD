@@ -586,7 +586,8 @@ Constructor: `strategy: AuthStrategy`, `anonymous_fallback: bool = False`, `oidc
 - In `host_cookie` mode, the middleware accepts either a valid AtlasClaw JWT session (for local workspace admin access) or configured embedded host cookies (for host end-user access).
 - When `auth.provider="host_cookie"` and `auth.local.enabled=true`, local admin login remains available for backend management surfaces.
 - Embedded host cookie mode is configured under `auth.host_cookie`, including the token header/cookie name and the host identity cookie names used for subject, display name, user ID, and tenant ID.
-- Successful authenticated activity renews an unexpired local AtlasClaw JWT to `auth.jwt.expires_minutes`, returning it through the default and configured auth headers and an HttpOnly SameSite=Lax cookie scoped to `base_path`. The original login time and identity claims are preserved; opaque API tokens and upstream SSO tokens are unchanged.
+- Successful authenticated activity renews an unexpired local AtlasClaw JWT to `auth.jwt.expires_minutes`, returning it through the default and configured auth headers and an HttpOnly SameSite=Lax cookie scoped to `base_path`. The original login time and identity claims are preserved. Opaque API tokens and upstream SSO tokens are unchanged.
+- Versioned provider UI scripts and stylesheets still require authorization. They skip session renewal so the browser can privately cache them for 60 seconds without storing credentials.
 
 
 **Function**: `setup_auth_middleware(app, auth_config, workspace_path=".") -> None`

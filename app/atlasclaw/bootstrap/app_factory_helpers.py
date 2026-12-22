@@ -69,7 +69,8 @@ class StaticFileCacheMiddleware(BaseHTTPMiddleware):
             "/channels.html",
             "/models.html",
         } or path.endswith(".html"):
-            response.headers["Cache-Control"] = "no-cache"
+            if "no-store" not in response.headers.get("Cache-Control", ""):
+                response.headers["Cache-Control"] = "no-cache"
         return response
 
 
