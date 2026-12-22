@@ -16,7 +16,7 @@ from pathlib import Path, PurePosixPath
 import re
 import sys
 from types import ModuleType
-from typing import Any, Mapping, Optional
+from typing import Any, AsyncIterable, Awaitable, Callable, Mapping, Optional
 
 from pydantic_ai import Agent, BinaryContent, capture_run_messages
 import pydantic_ai.exceptions as pydantic_ai_exceptions
@@ -31,6 +31,7 @@ _STATIC_PATH_SEGMENT = re.compile(r"^[A-Za-z0-9._~-]+$")
 _PYTHON_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _RUNTIME_CACHE: dict[Path, tuple[int, ModuleType]] = {}
 _VISUAL_IDENTITY_VERSION = "provider-visual-v1"
+_StreamProgress = Callable[[str], None] | Callable[[], None]
 
 
 class ProviderVisualResult(str):
@@ -824,6 +825,7 @@ class ProviderVisualRuntime:
         request_limit: int | None,
         reasoning_effort: str | None = None,
         stream: bool = False,
+        on_stream_progress: _StreamProgress | None = None,
     ) -> "GroundedTextResult":
         """Run one direct text or live-search text stage on the bound Core model."""
         if not isinstance(prompt, str) or not prompt.strip() or not isinstance(system_prompt, str) or not system_prompt.strip():
@@ -889,6 +891,8 @@ class ProviderVisualRuntime:
                 **agent_options,
             )
             run_kwargs: dict[str, Any] = {}
+            if stream and not use_grounded and on_stream_progress is not None:
+                run_kwargs["event_stream_handler"] = _text_stream_handler(on_stream_progress)
             if request_limit is not None:
                 from pydantic_ai import UsageLimits
 
@@ -988,6 +992,7 @@ class ProviderVisualRuntime:
         skill_id: str = "",
         reasoning_effort: str | None = None,
         stream: bool = False,
+        on_stream_progress: _StreamProgress | None = None,
     ) -> str:
         """Run one provider-supplied text task directly on the active Core model."""
         result = await self._run_text_stage(
@@ -999,6 +1004,7 @@ class ProviderVisualRuntime:
             request_limit=None,
             reasoning_effort=reasoning_effort,
             stream=stream,
+            on_stream_progress=on_stream_progress,
         )
         return result.output
 
@@ -1255,6 +1261,35 @@ class _StreamedBridgeResult:
         return list(self._messages)
 
 
+def _text_stream_handler(progress: Callable[..., None]) -> Callable[[Any, AsyncIterable[Any]], Awaitable[None]]:
+    from pydantic_ai.messages import (
+        PartDeltaEvent, PartStartEvent, TextPart, TextPartDelta, ThinkingPart, ThinkingPartDelta,
+    )
+
+    try:
+        inspect.signature(progress).bind("text")
+        accepts_kind = True
+    except (TypeError, ValueError):
+        accepts_kind = False
+
+    async def observe(_ctx: Any, events: AsyncIterable[Any]) -> None:
+        async for event in events:
+            if isinstance(event, PartStartEvent) and isinstance(event.part, (TextPart, ThinkingPart)):
+                part, content = event.part, event.part.content
+            elif isinstance(event, PartDeltaEvent) and isinstance(event.delta, (TextPartDelta, ThinkingPartDelta)):
+                part, content = event.delta, event.delta.content_delta
+            else:
+                continue
+            if content and content.strip():
+                is_text = isinstance(part, (TextPart, TextPartDelta))
+                if accepts_kind:
+                    progress("text" if is_text else "thinking")
+                elif is_text:
+                    progress()
+
+    return observe
+
+
 async def _run_agent_stream_or_direct(
     agent: Any,
     user_prompt: Any,
@@ -1269,6 +1304,8 @@ async def _run_agent_stream_or_direct(
         kwargs["deps"] = deps
     if (
         use_stream
+        # run() streams all events to the handler. run_stream() stops forwarding at the first result.
+        and "event_stream_handler" not in kwargs
         and isinstance(Agent, type)
         and isinstance(agent, Agent)
         and callable(getattr(agent, "run_stream", None))
@@ -1537,8 +1574,9 @@ class ProviderHttpContext:
         skill_id: str = "",
         reasoning_effort: str | None = None,
         stream: bool = False,
+        on_stream_progress: _StreamProgress | None = None,
     ) -> str:
-        """Delegate one provider text task through Core's model bridge."""
+        """Report non-empty 'text' or 'thinking' events without content. No-arg callbacks get text only."""
         if self.visual_runtime is None:
             raise ProviderHttpRuntimeError(
                 "A configured Agent model is required for this provider operation",
@@ -1555,6 +1593,8 @@ class ProviderHttpContext:
             kwargs["reasoning_effort"] = reasoning_effort
         if stream:
             kwargs["stream"] = True
+        if on_stream_progress is not None:
+            kwargs["on_stream_progress"] = on_stream_progress
         return await self.visual_runtime.run_text(**kwargs)
 
     async def run_grounded_text(
