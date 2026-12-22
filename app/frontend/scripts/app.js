@@ -28,7 +28,7 @@ import {
   canAccessProviderManagement
 } from './permissions.js'
 
-const SCRIPT_VERSION = '57'
+const SCRIPT_VERSION = '58'
 
 /**
  * Route table - lazy loaded page modules

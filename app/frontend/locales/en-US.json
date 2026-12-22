@@ -1240,10 +1240,11 @@
       "failed": "Failed",
       "saveFirst": "Save this configuration to view its usage.",
       "note": "Totals include reported and estimated tokens. Missing counts are shown as — and are excluded from token totals.",
-      "byKeyTitle": "Token Management · Usage by API Key",
-      "byKeySubtitle": "Aggregated API call counts and token usage per API key; click a key to filter call details below",
+      "byKeyTitle": "Token Management · Usage by Key & Model",
+      "byKeySubtitle": "API call counts and token usage broken down by each API key and model; click a key or model to filter call details below",
       "apiCalls": "API calls",
       "associatedModels": "Models",
+      "keySubtotal": "Key subtotal ({{count}} models)",
       "byKeyEmpty": "No per-key usage recorded for these filters."
     },
     "tokenManagement": "Token Management",

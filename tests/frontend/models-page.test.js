@@ -630,8 +630,8 @@ test('renders per-key API call counts and token usage table and filters when cli
       cache_read_tokens: 25000,
       total_tokens: 200000,
       model_breakdown: [
-        { model: 'deepseek-v4.1-flash', calls: 36, total_tokens: 190000 },
-        { model: 'qwen3.7-plus', calls: 6, total_tokens: 10000 }
+        { model: 'deepseek-v4.1-flash', calls: 36, completed_calls: 34, failed_calls: 2, input_tokens: 112000, output_tokens: 78000, cache_read_tokens: 25000, total_tokens: 190000 },
+        { model: 'qwen3.7-plus', calls: 6, completed_calls: 6, failed_calls: 0, input_tokens: 8000, output_tokens: 2000, cache_read_tokens: 0, total_tokens: 10000 }
       ]
     }
   ]
@@ -640,17 +640,36 @@ test('renders per-key API call counts and token usage table and filters when cli
 
   const keyTable = root.querySelector('#modelKeyUsageTable')
   expect(keyTable).not.toBeNull()
-  expect(keyTable.textContent).toContain('•••• APNw')
-  expect(keyTable.textContent).toContain('deepseek-v4.1-flash (36)')
-  expect(keyTable.textContent).toContain('qwen3.7-plus (6)')
-  expect(keyTable.textContent).toContain('42')
-  expect(keyTable.textContent).toContain('200,000')
+  const modelRows = [...keyTable.querySelectorAll('tbody tr.usage-key-row')]
+  expect(modelRows).toHaveLength(2)
+  expect(modelRows[0].textContent).toContain('•••• APNw')
+  expect(modelRows[0].textContent).toContain('deepseek-v4.1-flash')
+  expect(modelRows[0].textContent).toContain('36')
+  expect(modelRows[0].textContent).toContain('190,000')
+  expect(modelRows[1].textContent).toContain('qwen3.7-plus')
+  expect(modelRows[1].textContent).toContain('6')
+  expect(modelRows[1].textContent).toContain('10,000')
 
-  keyTable.querySelector('[data-filter-key]').click()
+  const subtotalRow = keyTable.querySelector('tbody tr.usage-key-subtotal-row')
+  expect(subtotalRow).not.toBeNull()
+  expect(subtotalRow.textContent).toContain('42')
+  expect(subtotalRow.textContent).toContain('200,000')
+
+  // Clicking a specific (Key, Model) button filters by both token_id and model
+  modelRows[1].querySelector('[data-filter-model]').click()
   await flush()
-  const urls = fetch.mock.calls.map(([url]) => String(url)).filter(url => url.includes('/api/model-usage'))
-  const query = new URL(urls.at(-1), 'http://localhost').searchParams
+  let urls = fetch.mock.calls.map(([url]) => String(url)).filter(url => url.includes('/api/model-usage'))
+  let query = new URL(urls.at(-1), 'http://localhost').searchParams
   expect(query.get('token_id')).toBe('•••• APNw')
+  expect(query.get('model')).toBe('qwen3.7-plus')
+
+  // Clicking the Key button clears model filter and filters by Key
+  root.querySelector('#modelKeyUsageTable .usage-key-filter-btn').click()
+  await flush()
+  urls = fetch.mock.calls.map(([url]) => String(url)).filter(url => url.includes('/api/model-usage'))
+  query = new URL(urls.at(-1), 'http://localhost').searchParams
+  expect(query.get('token_id')).toBe('•••• APNw')
+  expect(query.get('model')).toBeNull()
   expect(root.querySelector('#usageKeyFilter').value).toBe('•••• APNw')
 })
 

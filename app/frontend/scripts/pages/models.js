@@ -690,6 +690,14 @@ function updateUsageSummary(summary = null) {
   })
 }
 
+function formatCallStatusSub(completedRaw, failedRaw) {
+  const completed = parseUsageNumber(completedRaw) ?? 0
+  const failed = parseUsageNumber(failedRaw) ?? 0
+  return failed > 0
+    ? `${t('model.usage.completed')} ${formatUsageNumber(completed)} · ${t('model.usage.failed')} ${formatUsageNumber(failed)}`
+    : `${t('model.usage.completed')} ${formatUsageNumber(completed)}`
+}
+
 function renderKeyUsageItems(byKey = []) {
   const keySection = containerRef?.querySelector('#modelKeyUsageContent')
   if (!keySection) return
@@ -697,42 +705,70 @@ function renderKeyUsageItems(byKey = []) {
     keySection.innerHTML = `<p class="usage-message">${t('model.usage.byKeyEmpty')}</p>`
     return
   }
+  const rowsHtml = []
+  for (const entry of byKey) {
+    const keyLabel = entry.key_label || '—'
+    const provider = entry.provider || '—'
+    const filterKey = (entry.token_ids?.length === 1 && (!entry.key_label || entry.key_label === '—'))
+      ? entry.token_ids[0]
+      : keyLabel
+    const breakdown = Array.isArray(entry.model_breakdown) && entry.model_breakdown.length
+      ? entry.model_breakdown
+      : [{
+          model: (entry.models || [])[0] || '—',
+          calls: entry.calls,
+          completed_calls: entry.completed_calls,
+          failed_calls: entry.failed_calls,
+          input_tokens: entry.input_tokens,
+          output_tokens: entry.output_tokens,
+          cache_read_tokens: entry.cache_read_tokens,
+          total_tokens: entry.total_tokens
+        }]
+    for (const m of breakdown) {
+      const modelName = m.model || '—'
+      const mCallSub = formatCallStatusSub(
+        m.completed_calls ?? m.calls,
+        m.failed_calls ?? 0
+      )
+      rowsHtml.push(`<tr class="usage-key-row">
+        <td>
+          <button type="button" class="usage-time usage-key-filter-btn" data-filter-key="${escapeHtml(filterKey)}">${escapeHtml(keyLabel)}</button>
+          <span class="usage-cell-sub">${escapeHtml(provider)}</span>
+        </td>
+        <td>
+          <button type="button" class="usage-time usage-key-model-btn" data-filter-key="${escapeHtml(filterKey)}" data-filter-model="${escapeHtml(modelName)}">${escapeHtml(modelName)}</button>
+        </td>
+        <td><strong>${formatUsageNumber(m.calls)}</strong><span class="usage-cell-sub">${escapeHtml(mCallSub)}</span></td>
+        <td>${formatUsageNumber(m.input_tokens)}</td>
+        <td>${formatUsageNumber(m.output_tokens)}</td>
+        <td>${formatUsageNumber(m.cache_read_tokens)}</td>
+        <td><strong>${formatUsageNumber(m.total_tokens)}</strong></td>
+      </tr>`)
+    }
+    if (breakdown.length > 1) {
+      const totalSub = formatCallStatusSub(entry.completed_calls, entry.failed_calls)
+      rowsHtml.push(`<tr class="usage-key-subtotal-row">
+        <td><span class="usage-key-subtotal-label">${escapeHtml(keyLabel)}</span></td>
+        <td><span class="usage-key-subtotal-label">${escapeHtml(t('model.usage.keySubtotal', { count: breakdown.length }))}</span></td>
+        <td><strong>${formatUsageNumber(entry.calls)}</strong><span class="usage-cell-sub">${escapeHtml(totalSub)}</span></td>
+        <td><strong>${formatUsageNumber(entry.input_tokens)}</strong></td>
+        <td><strong>${formatUsageNumber(entry.output_tokens)}</strong></td>
+        <td><strong>${formatUsageNumber(entry.cache_read_tokens)}</strong></td>
+        <td><strong>${formatUsageNumber(entry.total_tokens)}</strong></td>
+      </tr>`)
+    }
+  }
   keySection.innerHTML = `<div class="usage-table-scroll"><table class="usage-key-table usage-table" id="modelKeyUsageTable">
     <thead><tr>
       <th scope="col">${t('model.usage.key')}</th>
-      <th scope="col">${t('model.usage.associatedModels')}</th>
+      <th scope="col">${t('model.usage.model')}</th>
       <th scope="col">${t('model.usage.apiCalls')}</th>
       <th scope="col">${t('model.usage.input_tokens')}</th>
       <th scope="col">${t('model.usage.output_tokens')}</th>
       <th scope="col">${t('model.usage.cachedTokens')}</th>
       <th scope="col">${t('model.usage.total_tokens')}</th>
     </tr></thead>
-    <tbody>${byKey.map(entry => {
-      const keyLabel = entry.key_label || '—'
-      const filterVal = (entry.token_ids?.length === 1 && (!entry.key_label || entry.key_label === '—'))
-        ? entry.token_ids[0]
-        : keyLabel
-      const completed = parseUsageNumber(entry.completed_calls) ?? 0
-      const failed = parseUsageNumber(entry.failed_calls) ?? 0
-      const callSub = failed > 0
-        ? `${t('model.usage.completed')} ${formatUsageNumber(completed)} · ${t('model.usage.failed')} ${formatUsageNumber(failed)}`
-        : `${t('model.usage.completed')} ${formatUsageNumber(completed)}`
-      const breakdown = Array.isArray(entry.model_breakdown) && entry.model_breakdown.length
-        ? entry.model_breakdown.map(m => `<span class="usage-key-model-chip">${escapeHtml(m.model)} (${formatUsageNumber(m.calls)})</span>`).join(' ')
-        : (entry.models || []).map(m => `<span class="usage-key-model-chip">${escapeHtml(m)}</span>`).join(' ')
-      return `<tr class="usage-key-row">
-        <td>
-          <button type="button" class="usage-time usage-key-filter-btn" data-filter-key="${escapeHtml(filterVal)}">${escapeHtml(keyLabel)}</button>
-          <span class="usage-cell-sub">${escapeHtml(entry.provider || '—')}</span>
-        </td>
-        <td><div class="usage-key-models">${breakdown || '—'}</div></td>
-        <td><strong>${formatUsageNumber(entry.calls)}</strong><span class="usage-cell-sub">${escapeHtml(callSub)}</span></td>
-        <td>${formatUsageNumber(entry.input_tokens)}</td>
-        <td>${formatUsageNumber(entry.output_tokens)}</td>
-        <td>${formatUsageNumber(entry.cache_read_tokens)}</td>
-        <td><strong>${formatUsageNumber(entry.total_tokens)}</strong></td>
-      </tr>`
-    }).join('')}</tbody></table></div>`
+    <tbody>${rowsHtml.join('')}</tbody></table></div>`
 }
 
 function renderUsageItems(items) {
@@ -1045,11 +1081,15 @@ function bindListEvents(container) {
     const btn = event.target.closest('[data-filter-key]')
     if (!btn) return
     const keyVal = btn.getAttribute('data-filter-key') || ''
+    const modelVal = btn.getAttribute('data-filter-model') || ''
     if (!keyVal || keyVal === '—') return
     usageKey = keyVal
+    usageModel = (modelVal && modelVal !== '—') ? modelVal : ''
     usagePage = 1
     const keyInput = container.querySelector('#usageKeyFilter')
-    if (keyInput) keyInput.value = keyVal
+    if (keyInput) keyInput.value = usageKey
+    const modelInput = container.querySelector('#usageModelFilter')
+    if (modelInput) modelInput.value = usageModel
     loadUsage()
   })
   container.querySelector('#modelUsageContent')?.addEventListener('click', (event) => {
