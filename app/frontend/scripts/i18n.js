@@ -133,14 +133,23 @@ export async function loadLocale(locale) {
     }
 }
 
-/**
- * Initialize i18n
- * Detect browser language and load corresponding file
- * @returns {Promise<string>} Current locale code
- */
+// Only integrated frames inherit the same-origin host's selected UI language.
+function getHostLocale() {
+    if (!window.__atlasclawEmbedSurface?.integrationMode || window.parent === window) {
+        return null;
+    }
+    try {
+        const language = window.parent.document.documentElement.lang.toLowerCase().split('-')[0];
+        return SUPPORTED_LOCALES.find(locale => locale.startsWith(language + '-'));
+    } catch {
+        // Cross-origin hosts do not expose their document.
+        return null;
+    }
+}
+
+/** Load the host language when supported, otherwise use the browser language. */
 export async function initI18n() {
-    // Always use browser language
-    const locale = detectBrowserLocale();
+    const locale = getHostLocale() || detectBrowserLocale();
     
     await loadLocale(locale);
     return currentLocale;
