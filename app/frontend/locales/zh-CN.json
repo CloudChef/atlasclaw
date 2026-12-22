@@ -1239,7 +1239,12 @@
       "completed": "已完成",
       "failed": "失败",
       "saveFirst": "保存此配置后可查看用量。",
-      "note": "Token 总量包含供应商返回值及估算值。缺失数量显示为 —，不计入 Token 总量。"
+      "note": "Token 总量包含供应商返回值及估算值。缺失数量显示为 —，不计入 Token 总量。",
+      "byKeyTitle": "Token 管理 · 按 Key 用量统计",
+      "byKeySubtitle": "按每个 API Key 汇总接口调用次数与 Token 数量，点击 Key 可筛选下方调用明细",
+      "apiCalls": "API 调用次数",
+      "associatedModels": "关联模型",
+      "byKeyEmpty": "当前筛选条件下暂无按 Key 汇总的调用记录。"
     },
     "tokenManagement": "Token 管理",
     "livePreview": "实时预览",

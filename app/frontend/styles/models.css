@@ -1235,6 +1235,13 @@
 
 /* ========== Responsive ========== */
 
+.model-key-usage-panel { margin-bottom: 24px; }
+.usage-key-table { width: 100%; border-collapse: collapse; min-width: 760px; }
+.usage-key-table thead th { text-align: left; font-size: 11px; font-weight: 700; letter-spacing: 0.5px; text-transform: uppercase; color: var(--color-text-secondary); border-bottom: 1px solid var(--color-border); padding: 12px 10px; }
+.usage-key-table tbody td { padding: 12px 10px; border-bottom: 1px solid var(--color-border); font-size: 14px; color: var(--color-text); vertical-align: top; }
+.usage-key-table tbody tr:last-child td { border-bottom: none; }
+.usage-key-models { display: flex; flex-wrap: wrap; gap: 6px; }
+.usage-key-model-chip { display: inline-block; padding: 2px 8px; border-radius: 999px; background: var(--color-neutral, #f1f5f9); border: 1px solid var(--color-border); font-size: 12px; color: var(--color-text); }
 .model-usage-panels { grid-template-columns: minmax(0, 1fr) 300px; }
 .model-usage-panel { min-width: 0; }
 .usage-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin-bottom: 20px; }

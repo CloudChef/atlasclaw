@@ -328,3 +328,65 @@ async def test_api_coerces_mysql_decimal_aggregates_to_json_numbers():
     assert isinstance(summary["unknown_calls"], int) and summary["unknown_calls"] == 0
     assert isinstance(summary["estimated_calls"], int) and summary["estimated_calls"] == 1
     assert isinstance(summary["average_duration_ms"], float) and summary["average_duration_ms"] == 1250.5
+
+
+@pytest.mark.asyncio
+async def test_by_key_aggregates_calls_and_tokens_per_api_key_and_supports_admin_scope(db):
+    async with db.get_session() as session:
+        session.add_all([
+            ModelUsageModel(
+                user_id="alice", run_id="r1", session_key="s1",
+                provider="opencode", model="deepseek-v4.1-flash",
+                token_id="db-model:1", key_label="•••• APNw",
+                action="provider_bridge_text", input_tokens=1000, output_tokens=500,
+                total_tokens=1500, cache_read_tokens=200, source="reported", status="completed", duration_ms=100,
+            ),
+            ModelUsageModel(
+                user_id="bob", run_id="r2", session_key="s2",
+                provider="opencode", model="qwen3.7-plus",
+                token_id="db-model:2", key_label="•••• APNw",
+                action="provider_bridge_visual", input_tokens=400, output_tokens=100,
+                total_tokens=500, cache_read_tokens=0, source="reported", status="completed", duration_ms=80,
+            ),
+            ModelUsageModel(
+                user_id="bob", run_id="r3", session_key="s3",
+                provider="openrouter", model="deepseek/deepseek-v4.1-flash-1017",
+                token_id="db-model:3", key_label="•••• b00e",
+                action="provider_bridge_text", input_tokens=300, output_tokens=100,
+                total_tokens=400, cache_read_tokens=50, source="reported", status="failed", duration_ms=30,
+            ),
+        ])
+
+    app = FastAPI()
+    app.include_router(router, prefix="/api")
+
+    # Non-admin sees only own key usage
+    app.dependency_overrides[get_current_user] = lambda: UserInfo(user_id="alice")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        alice_res = (await client.get("/api/model-usage")).json()
+        assert len(alice_res["by_key"]) == 1
+        assert alice_res["by_key"][0]["key_label"] == "•••• APNw"
+        assert alice_res["by_key"][0]["calls"] == 1
+        assert alice_res["by_key"][0]["total_tokens"] == 1500
+
+    # Admin sees workspace-wide per-key aggregation across all models sharing the same key
+    app.dependency_overrides[get_current_user] = lambda: UserInfo(user_id="admin", roles=["admin"])
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        admin_res = (await client.get("/api/model-usage")).json()
+        assert admin_res["summary"]["calls"] == 3
+        assert admin_res["summary"]["total_tokens"] == 2400
+        assert len(admin_res["by_key"]) == 2
+        top_key = admin_res["by_key"][0]
+        assert top_key["key_label"] == "•••• APNw"
+        assert top_key["calls"] == 2
+        assert top_key["completed_calls"] == 2
+        assert top_key["failed_calls"] == 0
+        assert top_key["total_tokens"] == 2000
+        assert top_key["cache_read_tokens"] == 200
+        assert set(top_key["models"]) == {"deepseek-v4.1-flash", "qwen3.7-plus"}
+
+        # Filtering by masked key_label also works
+        key_filtered = (await client.get("/api/model-usage", params={"token_id": "•••• b00e"})).json()
+        assert key_filtered["total"] == 1
+        assert key_filtered["by_key"][0]["failed_calls"] == 1
+
