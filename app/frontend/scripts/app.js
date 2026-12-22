@@ -28,7 +28,7 @@ import {
   canAccessProviderManagement
 } from './permissions.js'
 
-const SCRIPT_VERSION = '56'
+const SCRIPT_VERSION = '57'
 
 /**
  * Route table - lazy loaded page modules
@@ -106,7 +106,7 @@ let currentAgentInfo = null
 const ROUTE_STYLES = [
   { match: /^\/admin\/users\/?$/, id: 'admin-users-page-css', href: '/styles/admin-users.css' },
   { match: /^\/account\/?$/, id: 'account-settings-page-css', href: '/styles/account-settings.css' },
-  { match: /^\/models\/?$/, id: 'models-page-css', href: '/styles/models.css' },
+  { match: /^\/models\/?$/, id: 'models-page-css', href: `/styles/models.css?v=${SCRIPT_VERSION}` },
   { match: /^\/admin\/providers\/?$/, id: 'provider-management-page-css', href: '/styles/provider-management.css' }
 ]
 

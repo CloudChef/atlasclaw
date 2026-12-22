@@ -1239,7 +1239,12 @@
       "completed": "Completed",
       "failed": "Failed",
       "saveFirst": "Save this configuration to view its usage.",
-      "note": "Totals include reported and estimated tokens. Missing counts are shown as — and are excluded from token totals."
+      "note": "Totals include reported and estimated tokens. Missing counts are shown as — and are excluded from token totals.",
+      "byKeyTitle": "Token Management · Usage by API Key",
+      "byKeySubtitle": "Aggregated API call counts and token usage per API key; click a key to filter call details below",
+      "apiCalls": "API calls",
+      "associatedModels": "Models",
+      "byKeyEmpty": "No per-key usage recorded for these filters."
     },
     "tokenManagement": "Token Management",
     "livePreview": "Live Preview",

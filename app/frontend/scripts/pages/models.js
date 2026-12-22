@@ -690,6 +690,51 @@ function updateUsageSummary(summary = null) {
   })
 }
 
+function renderKeyUsageItems(byKey = []) {
+  const keySection = containerRef?.querySelector('#modelKeyUsageContent')
+  if (!keySection) return
+  if (!Array.isArray(byKey) || !byKey.length) {
+    keySection.innerHTML = `<p class="usage-message">${t('model.usage.byKeyEmpty')}</p>`
+    return
+  }
+  keySection.innerHTML = `<div class="usage-table-scroll"><table class="usage-key-table usage-table" id="modelKeyUsageTable">
+    <thead><tr>
+      <th scope="col">${t('model.usage.key')}</th>
+      <th scope="col">${t('model.usage.associatedModels')}</th>
+      <th scope="col">${t('model.usage.apiCalls')}</th>
+      <th scope="col">${t('model.usage.input_tokens')}</th>
+      <th scope="col">${t('model.usage.output_tokens')}</th>
+      <th scope="col">${t('model.usage.cachedTokens')}</th>
+      <th scope="col">${t('model.usage.total_tokens')}</th>
+    </tr></thead>
+    <tbody>${byKey.map(entry => {
+      const keyLabel = entry.key_label || '—'
+      const filterVal = (entry.token_ids?.length === 1 && (!entry.key_label || entry.key_label === '—'))
+        ? entry.token_ids[0]
+        : keyLabel
+      const completed = parseUsageNumber(entry.completed_calls) ?? 0
+      const failed = parseUsageNumber(entry.failed_calls) ?? 0
+      const callSub = failed > 0
+        ? `${t('model.usage.completed')} ${formatUsageNumber(completed)} · ${t('model.usage.failed')} ${formatUsageNumber(failed)}`
+        : `${t('model.usage.completed')} ${formatUsageNumber(completed)}`
+      const breakdown = Array.isArray(entry.model_breakdown) && entry.model_breakdown.length
+        ? entry.model_breakdown.map(m => `<span class="usage-key-model-chip">${escapeHtml(m.model)} (${formatUsageNumber(m.calls)})</span>`).join(' ')
+        : (entry.models || []).map(m => `<span class="usage-key-model-chip">${escapeHtml(m)}</span>`).join(' ')
+      return `<tr class="usage-key-row">
+        <td>
+          <button type="button" class="usage-time usage-key-filter-btn" data-filter-key="${escapeHtml(filterVal)}">${escapeHtml(keyLabel)}</button>
+          <span class="usage-cell-sub">${escapeHtml(entry.provider || '—')}</span>
+        </td>
+        <td><div class="usage-key-models">${breakdown || '—'}</div></td>
+        <td><strong>${formatUsageNumber(entry.calls)}</strong><span class="usage-cell-sub">${escapeHtml(callSub)}</span></td>
+        <td>${formatUsageNumber(entry.input_tokens)}</td>
+        <td>${formatUsageNumber(entry.output_tokens)}</td>
+        <td>${formatUsageNumber(entry.cache_read_tokens)}</td>
+        <td><strong>${formatUsageNumber(entry.total_tokens)}</strong></td>
+      </tr>`
+    }).join('')}</tbody></table></div>`
+}
+
 function renderUsageItems(items) {
   if (!items.length) return `<p class="usage-message">${t('model.usage.empty')}</p>`
   return `<div class="usage-table-scroll"><table class="model-table usage-table" id="modelUsageTable">
@@ -715,12 +760,14 @@ function renderUsageItems(items) {
 
 async function loadUsage() {
   const content = containerRef?.querySelector('#modelUsageContent')
+  const keyContent = containerRef?.querySelector('#modelKeyUsageContent')
   if (!content || !mounted) return
   usageController?.abort()
   usageController = new AbortController()
   const request = ++usageRequest
   const generation = pageGeneration
   content.innerHTML = `<p class="usage-message">${t('model.loading')}</p>`
+  if (keyContent) keyContent.innerHTML = `<p class="usage-message">${t('model.loading')}</p>`
   content.setAttribute('aria-busy', 'true')
   updateUsageSummary()
   containerRef.querySelector('#usagePrevious').disabled = true
@@ -741,6 +788,7 @@ async function loadUsage() {
       return
     }
     content.innerHTML = renderUsageItems(data.items)
+    renderKeyUsageItems(data.by_key)
     updateUsageSummary(data.summary)
     containerRef.querySelector('#usagePrevious').disabled = usagePage <= 1
     containerRef.querySelector('#usageNext').disabled = usagePage >= totalPages
@@ -748,6 +796,7 @@ async function loadUsage() {
   } catch (error) {
     if (!mounted || request !== usageRequest || generation !== pageGeneration) return
     content.innerHTML = `<p class="usage-message" role="alert">${t('model.usage.error')} <button id="usageRetry" type="button" class="btn-secondary">${t('model.usage.retry')}</button></p>`
+    if (keyContent) keyContent.innerHTML = `<p class="usage-message">${t('model.usage.error')}</p>`
   } finally {
     if (mounted && request === usageRequest && generation === pageGeneration) content.setAttribute('aria-busy', 'false')
   }
@@ -771,7 +820,14 @@ async function loadConfigUsage(configId) {
     if (!result.ok) throw new Error(`HTTP ${result.status}`)
     const data = await result.json()
     if (!mounted || request !== sidebarRequest || generation !== pageGeneration) return
-    content.innerHTML = ['total_tokens', 'input_tokens', 'output_tokens', 'calls', 'unknown_calls'].map(field => `<div class="token-spender"><span>${t('model.usage.' + field)}</span><span>${formatUsageNumber(data.summary[field])}</span></div>`).join('') + `<p class="token-meta usage-summary-note">${t('model.usage.note')}</p>`
+    const keyRow = Array.isArray(data.by_key) && data.by_key.length ? data.by_key[0] : null
+    const keyHtml = keyRow
+      ? `<div class="token-spender"><span>${t('model.usage.key')}</span><span>${escapeHtml(keyRow.key_label || '—')}</span></div>`
+      : ''
+    const cacheHtml = data.summary?.cache_read_tokens != null
+      ? `<div class="token-spender"><span>${t('model.usage.cachedTokens')}</span><span>${formatUsageNumber(data.summary.cache_read_tokens)}</span></div>`
+      : ''
+    content.innerHTML = keyHtml + ['total_tokens', 'input_tokens', 'output_tokens', 'calls', 'unknown_calls'].map(field => `<div class="token-spender"><span>${t('model.usage.' + field)}</span><span>${formatUsageNumber(data.summary[field])}</span></div>`).join('') + cacheHtml + `<p class="token-meta usage-summary-note">${t('model.usage.note')}</p>`
   } catch (error) {
     if (mounted && request === sidebarRequest && generation === pageGeneration) content.textContent = t('model.usage.error')
   }
@@ -871,6 +927,14 @@ function renderModelConfigs(configs) {
         </tbody>
       </table>
     </div>
+
+    <section class="panel-card model-key-usage-panel" id="modelKeyUsagePanel" aria-labelledby="modelKeyUsageTitle">
+      <div class="panel-card-header"><div>
+        <h3 id="modelKeyUsageTitle">${t('model.usage.byKeyTitle')}</h3>
+        <p class="panel-subtitle">${t('model.usage.byKeySubtitle')}</p>
+      </div></div>
+      <div id="modelKeyUsageContent" aria-live="polite"></div>
+    </section>
 
     <div class="model-bottom-panels model-usage-panels">
       <section class="panel-card model-usage-panel" aria-labelledby="modelUsageTitle">
@@ -977,6 +1041,17 @@ function bindListEvents(container) {
       loadUsage()
     })
   }
+  container.querySelector('#modelKeyUsageContent')?.addEventListener('click', (event) => {
+    const btn = event.target.closest('[data-filter-key]')
+    if (!btn) return
+    const keyVal = btn.getAttribute('data-filter-key') || ''
+    if (!keyVal || keyVal === '—') return
+    usageKey = keyVal
+    usagePage = 1
+    const keyInput = container.querySelector('#usageKeyFilter')
+    if (keyInput) keyInput.value = keyVal
+    loadUsage()
+  })
   container.querySelector('#modelUsageContent')?.addEventListener('click', (event) => {
     if (event.target.closest('#usageRetry')) loadUsage()
     const button = event.target.closest('[data-usage-detail]')
