@@ -137,17 +137,27 @@ async def list_model_usage(
             entry["output_tokens"] += out_n
             entry["cache_read_tokens"] += cache_n
             entry["total_tokens"] += tot_n
-            entry["model_breakdown"].append({
-                "model": mdl,
-                "token_id": tid,
-                "calls": calls_n,
-                "completed_calls": completed_n,
-                "failed_calls": failed_n,
-                "input_tokens": in_n,
-                "output_tokens": out_n,
-                "cache_read_tokens": cache_n,
-                "total_tokens": tot_n,
-            })
+            existing_mb = next((m for m in entry["model_breakdown"] if m["model"] == mdl), None)
+            if existing_mb is None:
+                entry["model_breakdown"].append({
+                    "model": mdl,
+                    "token_id": tid,
+                    "calls": calls_n,
+                    "completed_calls": completed_n,
+                    "failed_calls": failed_n,
+                    "input_tokens": in_n,
+                    "output_tokens": out_n,
+                    "cache_read_tokens": cache_n,
+                    "total_tokens": tot_n,
+                })
+            else:
+                existing_mb["calls"] += calls_n
+                existing_mb["completed_calls"] += completed_n
+                existing_mb["failed_calls"] += failed_n
+                existing_mb["input_tokens"] += in_n
+                existing_mb["output_tokens"] += out_n
+                existing_mb["cache_read_tokens"] += cache_n
+                existing_mb["total_tokens"] += tot_n
 
         for entry in grouped.values():
             entry["models"].sort()
