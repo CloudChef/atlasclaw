@@ -131,6 +131,7 @@ def register_ui_extension_routes(router: APIRouter) -> None:
 
     @router.get("/ui/extensions/{provider_type}/{nav_id}/{asset_path:path}")
     async def get_ui_asset(
+        request: Request,
         provider_type: str,
         nav_id: str,
         asset_path: str,
@@ -147,4 +148,7 @@ def register_ui_extension_routes(router: APIRouter) -> None:
             path = registry.resolve_asset(entry, asset_path)
         except ExtensionAssetError as exc:
             raise HTTPException(status_code=404, detail=exc.detail) from exc
-        return _asset_response(path)
+        response = _asset_response(path)
+        if path.suffix.lower() in {".js", ".mjs", ".css"} and request.query_params.get("v", "").strip():
+            request.state.versioned_ui_asset = True
+        return response
