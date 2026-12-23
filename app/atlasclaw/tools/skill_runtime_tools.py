@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import shlex
@@ -36,6 +37,13 @@ _ABSOLUTE_PATH_RE = re.compile(
     r"(?<![:\w])/(?:[^\s'\"`<>|\\]+)"            # POSIX absolute path
     r"|(?<![\w])(?:[A-Za-z]:[\\/][^\s'\"`<>|]*)"  # Windows drive path
     r"|(?:\\\\[^\s'\"`<>|]+)"                     # Windows UNC path
+)
+_NUMERIC_SLASH_RE = re.compile(r"^/\d+(?:\.\d+)?$")
+_READONLY_SYSTEM_FONT_ROOTS = (
+    Path("/usr/share/fonts"),
+    Path("/usr/local/share/fonts"),
+    Path("/Library/Fonts"),
+    Path("/System/Library/Fonts"),
 )
 
 
@@ -108,6 +116,10 @@ def _runtime_env(ctx: "RunContext[SkillDeps]") -> dict[str, str]:
         for key in ("PATH", "LANG", "LC_ALL", "LC_CTYPE")
         if (value := os.environ.get(key))
     }
+    python_bin = str(Path(sys.executable).parent)
+    path_entries = [entry for entry in env.get("PATH", "").split(os.pathsep) if entry]
+    if python_bin and python_bin not in path_entries:
+        env["PATH"] = os.pathsep.join([python_bin, *path_entries])
     env.update({
         "ATLASCLAW_WORK_DIR": str(get_user_work_dir(ctx)),
         "ATLASCLAW_SKILL_DIR": str(_skill_dir(ctx)),
@@ -170,14 +182,27 @@ def _validate_runtime_command_paths(
     if contains_home_relative_path(str(command or "")):
         raise ValueError("command paths must be relative to work_dir; '~' is not allowed")
 
-    allowed_roots = [get_user_work_dir(ctx).resolve(), _skill_dir(ctx).resolve()]
+    allowed_roots = [
+        get_user_work_dir(ctx).resolve(),
+        _skill_dir(ctx).resolve(),
+        *(root.resolve() for root in _READONLY_SYSTEM_FONT_ROOTS),
+    ]
     for index, arg in enumerate(args):
         if index == 0:
             # The executable itself may be an absolute path or resolved from PATH.
             continue
-        for match in _ABSOLUTE_PATH_RE.finditer(str(arg or "")):
+        arg_text = str(arg or "")
+        for match in _ABSOLUTE_PATH_RE.finditer(arg_text):
             path_text = match.group(0).rstrip(").,;:]}").rstrip("\\/")
-            if not path_text or path_text in {"/", "\\"}:
+            if not path_text or path_text in {"/", "\\"} or _NUMERIC_SLASH_RE.fullmatch(path_text):
+                continue
+            if (
+                match.start() > 0
+                and arg_text[match.start() - 1] == "<"
+                and match.end() < len(arg_text)
+                and arg_text[match.end()] == ">"
+                and "/" not in path_text[1:]
+            ):
                 continue
             resolved = Path(path_text).expanduser().resolve()
             if any(_is_relative_to(resolved, root) for root in allowed_roots):
@@ -241,7 +266,15 @@ def _normalize_download_paths(
     """
     if download_paths is None:
         return []
-    raw_paths = [download_paths] if isinstance(download_paths, str) else download_paths
+    if isinstance(download_paths, str):
+        stripped = download_paths.strip()
+        try:
+            parsed = json.loads(stripped) if stripped.startswith("[") else None
+        except json.JSONDecodeError:
+            parsed = None
+        raw_paths = [str(item) for item in parsed] if isinstance(parsed, list) else [download_paths]
+    else:
+        raw_paths = download_paths
     work_dir = get_user_work_dir(ctx).resolve()
     results: list[str] = []
     seen: set[str] = set()
@@ -358,10 +391,16 @@ async def skill_exec_tool(
     cwd: Optional[str] = None,
     download_paths: Optional[list[str] | str] = None,
 ) -> dict:
-    """Execute a shell command for the selected skill with cwd in work_dir.
+    """Execute a command for the selected skill with cwd in work_dir.
 
-    Use download_paths for final user-facing files that should get download links.
-    Do not include scripts, logs, caches, or temporary files in download_paths.
+    Args:
+        command: Single command string to execute without a shell (no shell
+            operators such as && or redirection).
+        timeout_ms: Maximum execution time in milliseconds.
+        cwd: Optional subdirectory inside work_dir to run from.
+        download_paths: Required for user-facing generated files. List of
+            work_dir-relative file paths that should receive download links
+            (do not include helper scripts, logs, caches, or temp files).
     """
     start = time.monotonic()
     effective_cwd = ""

@@ -2294,6 +2294,18 @@ describe('chat-ui.js handler mode', () => {
         expect(htmlPayload).not.toContain('target="_blank"');
     });
 
+    test('handler renders bare workspace references inside CJK punctuation as download controls', async () => {
+        const htmlPayload = await renderAssistantHtml(
+            '文件：AC136-orders1820-slash.pdf（workspace://AC136-orders1820-slash.pdf）',
+            'run-bare-workspace-cjk-link'
+        );
+
+        expect(htmlPayload).toContain('class="workspace-download-link"');
+        expect(htmlPayload).toContain('/api/workspace/files/download?path=AC136-orders1820-slash.pdf');
+        expect(htmlPayload).toContain('<span class="workspace-download-text">AC136-orders1820-slash.pdf</span>');
+        expect(htmlPayload).not.toContain('workspace://AC136-orders1820-slash.pdf');
+    });
+
     test('handler does not render hidden runtime workspace references as download controls', async () => {
         const htmlPayload = await renderAssistantHtml(
             'Download workspace://.AtlasClaw/skills/skill-pdf/tmp/debug.pdf',

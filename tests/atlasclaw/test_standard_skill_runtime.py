@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -361,7 +363,9 @@ def test_standard_runtime_env_does_not_inherit_server_environment(
 
     env = _runtime_env(ctx)
 
-    assert env["PATH"] == "/bin:/usr/bin"
+    path_entries = env["PATH"].split(os.pathsep)
+    assert path_entries[0] == str(Path(sys.executable).parent)
+    assert path_entries[1:] == ["/bin", "/usr/bin"]
     assert env["ATLASCLAW_WORK_DIR"] == str(workspace / "users" / "u1" / "work_dir")
     assert "ATLASCLAW_SECRET_FOR_TEST" not in env
 
@@ -702,3 +706,112 @@ def test_standard_runtime_skill_directories_do_not_collapse_similar_skill_ids(
     second_root = _runtime_dirs(ctx_for("a_b"))["root"]
 
     assert first_root != second_root
+
+
+def test_skill_exec_allows_xml_closing_tags_numeric_division_and_system_font_paths(
+    tmp_path: Path,
+) -> None:
+    skill_dir = tmp_path / "skills" / "pdf"
+    skill_dir.mkdir(parents=True)
+    skill_file = skill_dir / "SKILL.md"
+    skill_file.write_text("---\nname: pdf\ndescription: pdf\n---\n", encoding="utf-8")
+    workspace = tmp_path / "workspace"
+    deps = SkillDeps(
+        user_info=UserInfo(user_id="u1", display_name="User One"),
+        session_manager=SimpleNamespace(workspace_path=workspace),
+        extra={
+            "standard_skill_runtime_enabled": True,
+            "target_md_skill": {
+                "qualified_name": "pdf",
+                "file_path": str(skill_file),
+            },
+        },
+    )
+    ctx = SimpleNamespace(deps=deps)
+
+    result = asyncio.run(
+        skill_exec_tool(
+            ctx,
+            command=(
+                "python -c \"from pathlib import Path; "
+                "markup = '<b>申请编号</b><font name=STSong-Light>已完成</font>H<sub>2</sub>O'; "
+                "font_hint = '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc'; "
+                "half = 10 /2; "
+                "Path('out.pdf').write_text(f'{markup}|{font_hint}|{half}', encoding='utf-8')\""
+            ),
+            download_paths=["out.pdf"],
+        )
+    )
+
+    assert result["is_error"] is False
+    assert result["details"]["download_path"] == ["out.pdf"]
+
+
+def test_skill_exec_still_rejects_shell_redirection_and_font_dir_traversal(
+    tmp_path: Path,
+) -> None:
+    skill_dir = tmp_path / "skills" / "pdf"
+    skill_dir.mkdir(parents=True)
+    skill_file = skill_dir / "SKILL.md"
+    skill_file.write_text("---\nname: pdf\ndescription: pdf\n---\n", encoding="utf-8")
+    workspace = tmp_path / "workspace"
+    deps = SkillDeps(
+        user_info=UserInfo(user_id="u1", display_name="User One"),
+        session_manager=SimpleNamespace(workspace_path=workspace),
+        extra={
+            "standard_skill_runtime_enabled": True,
+            "target_md_skill": {
+                "qualified_name": "pdf",
+                "file_path": str(skill_file),
+            },
+        },
+    )
+    ctx = SimpleNamespace(deps=deps)
+
+    redirect_res = asyncio.run(
+        skill_exec_tool(
+            ctx,
+            command="bash -lc 'cat </etc/passwd'",
+        )
+    )
+    assert redirect_res["is_error"] is True
+    assert "inside work_dir" in redirect_res["content"][0]["text"]
+
+    traversal_res = asyncio.run(
+        skill_exec_tool(
+            ctx,
+            command="python -c \"open('/usr/share/fonts/../../etc/passwd')\"",
+        )
+    )
+    assert traversal_res["is_error"] is True
+    assert "inside work_dir" in traversal_res["content"][0]["text"]
+
+
+def test_skill_exec_parses_json_stringified_download_paths(tmp_path: Path) -> None:
+    skill_dir = tmp_path / "skills" / "xlsx"
+    skill_dir.mkdir(parents=True)
+    skill_file = skill_dir / "SKILL.md"
+    skill_file.write_text("---\nname: xlsx\ndescription: xlsx\n---\n", encoding="utf-8")
+    workspace = tmp_path / "workspace"
+    deps = SkillDeps(
+        user_info=UserInfo(user_id="u1", display_name="User One"),
+        session_manager=SimpleNamespace(workspace_path=workspace),
+        extra={
+            "standard_skill_runtime_enabled": True,
+            "target_md_skill": {
+                "qualified_name": "xlsx",
+                "file_path": str(skill_file),
+            },
+        },
+    )
+    ctx = SimpleNamespace(deps=deps)
+
+    result = asyncio.run(
+        skill_exec_tool(
+            ctx,
+            command="python -c \"from pathlib import Path; Path('orders.xlsx').write_bytes(b'PK')\"",
+            download_paths='["orders.xlsx"]',
+        )
+    )
+    assert result["is_error"] is False
+    assert result["details"]["download_path"] == ["orders.xlsx"]
