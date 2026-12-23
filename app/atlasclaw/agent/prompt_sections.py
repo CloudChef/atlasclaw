@@ -78,8 +78,12 @@ def build_standard_skill_runtime_policy(target_md_skill: dict[str, Any]) -> list
         [
             "`skill_exec` runs from the current work_dir by default. Use "
             "`$ATLASCLAW_SKILL_DIR/...` only when running files that belong to the selected skill.",
-            "Write user-facing outputs under `$ATLASCLAW_WORK_DIR` and expose only final files via "
-            "work_dir-relative `download_paths`.",
+            "Write helper scripts and user-facing outputs using `work_dir`-relative filenames "
+            "(never `/tmp` or paths outside `work_dir`), and always pass final user-facing "
+            "files via `work_dir`-relative `download_paths` in `skill_exec`.",
+            "In your final reply, mention only the filename (the UI renders download controls "
+            "automatically); do not write relative, `/api/...`, `sandbox:`, or local filesystem "
+            "markdown links.",
             "Do not expose scripts, logs, temp files, cache files, or hidden runtime files as downloads.",
             "Use the dependencies already available in the runtime; if a required dependency is missing, "
             "report it instead of installing packages.",

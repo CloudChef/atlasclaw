@@ -2651,17 +2651,19 @@ function buildGeneratedObjectActionActionsHtml(context) {
 }
 
 function linkifyBareWorkspaceReferences(html) {
-  return html.replace(/(^|[\s(])workspace:\/\/[^\s<>)`]+/gi, (match, prefix, offset) => {
+  return html.replace(/(^|[\s(\[（【「『:：,，;；])workspace:\/\/[^\s<>)\]`（），。；：、】【」』]+/gi, (match, prefix, offset) => {
     if (prefix === '(' && offset > 0 && html[offset - 1] === ']') {
       return match
     }
-    const rawReference = match.slice(prefix.length)
+    const rawMatched = match.slice(prefix.length)
+    const rawReference = rawMatched.replace(/[.,;:!?]+$/, '')
+    const suffix = rawMatched.slice(rawReference.length)
     const link = renderWorkspaceDownloadLink(
       escapeHtml(rawReference),
       rawReference,
       { labelFromPath: true },
     )
-    return link ? `${prefix}${link}` : match
+    return link ? `${prefix}${link}${suffix}` : match
   })
 }
 
