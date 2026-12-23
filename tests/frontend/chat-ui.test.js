@@ -4463,24 +4463,30 @@ describe('chat-ui.js handler mode', () => {
 
     });
 
-    test('handler does not linkify unsafe local markdown links', async () => {
+    test('handler does not linkify unsafe local or placeholder markdown links', async () => {
         const htmlPayload = await renderAssistantHtml(
-            '[local](/etc/passwd)',
+            '[local](/etc/passwd) / [placeholder](#) / [relative](doc/index.md)',
             'run-unsafe-local-link'
         );
 
         expect(htmlPayload).not.toContain('workspace-download-link');
         expect(htmlPayload).not.toContain('/api/workspace/files/download');
-        expect(htmlPayload).toContain('<a href="#"');
+        expect(htmlPayload).not.toContain('<a ');
+        expect(htmlPayload).not.toContain('href="#"');
+        expect(htmlPayload).not.toContain('target="_blank"');
+        expect(htmlPayload).toContain('local');
+        expect(htmlPayload).toContain('placeholder');
+        expect(htmlPayload).toContain('relative');
     });
 
     test('handler preserves external links as normal links', async () => {
         const htmlPayload = await renderAssistantHtml(
-            '[docs](https://example.com/path?q=1)',
+            '[docs](https://example.com/path?q=1) / [item](https://example.com/#/docs/item-1)',
             'run-external-link'
         );
 
         expect(htmlPayload).toContain('<a href="https://example.com/path?q=1"');
+        expect(htmlPayload).toContain('<a href="https://example.com/#/docs/item-1"');
         expect(htmlPayload).toContain('target="_blank"');
         expect(htmlPayload).not.toContain('workspace-download-link');
     });
