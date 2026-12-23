@@ -1656,10 +1656,9 @@ function escapeHtmlWithBreaks(text) {
 }
 
 function sanitizeLinkUrl(url) {
-  const normalized = (url || '').trim()
-  if (!normalized) return '#'
-  if (/^https?:\/\//i.test(normalized)) return normalized
-  return '#'
+  const decoded = decodeHtmlEntities(url).trim()
+  if (!decoded || /[\s<>]/.test(decoded) || !normalizeObjectActionUrl(decoded)) return ''
+  return escapeHtml(decoded)
 }
 
 function decodeHtmlEntities(value) {
@@ -2705,6 +2704,7 @@ function renderInlineMarkdown(line) {
     const workspaceLink = renderWorkspaceDownloadLink(label, url)
     if (workspaceLink) return workspaceLink
     const safeUrl = sanitizeLinkUrl(url)
+    if (!safeUrl) return label
     return `<a href="${safeUrl}" target="_blank" rel="noopener noreferrer">${label}</a>`
   })
   html = html.replace(/`([^`]+)`/g, '<code>$1</code>')
