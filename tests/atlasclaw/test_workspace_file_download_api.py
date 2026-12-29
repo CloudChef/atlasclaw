@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from app.atlasclaw.api.routes import APIContext, create_router, set_api_context
 from app.atlasclaw.auth.models import ANONYMOUS_USER, UserInfo
+from app.atlasclaw.core.security_guard import ensure_user_work_dir
 from app.atlasclaw.session.manager import SessionManager
 from app.atlasclaw.session.queue import SessionQueue
 from app.atlasclaw.skills.registry import SkillRegistry
@@ -44,6 +45,52 @@ def _user_area(tmp_path: Path, user_id: str, area: str) -> Path:
     root = tmp_path / "users" / user_id / area
     root.mkdir(parents=True, exist_ok=True)
     return root
+
+
+@pytest.mark.parametrize("user_id", ["alice@example.com", "auth0|123", "oidc:sub", "\u5f20\u4e09"])
+def test_download_uses_runtime_user_directory(tmp_path: Path, user_id: str) -> None:
+    root = ensure_user_work_dir(tmp_path, user_id)
+    content = b"runtime artifact\x00\xff"
+    (root / "artifact.bin").write_bytes(content)
+
+    with _build_client(tmp_path, user_id) as client:
+        response = client.get("/api/workspace/files/download", params={"path": "artifact.bin"})
+
+    assert response.status_code == 200
+    assert response.content == content
+
+
+@pytest.mark.parametrize("user_id", ["alice@example.com", "alice%40example.com"])
+def test_download_keeps_percent_encoded_identities_isolated(tmp_path: Path, user_id: str) -> None:
+    identities = ["alice@example.com", "alice%40example.com"]
+    for index, identity in enumerate(identities):
+        root = ensure_user_work_dir(tmp_path, identity)
+        (root / f"private-{index}.txt").write_bytes(identity.encode())
+
+    own_index = identities.index(user_id)
+    with _build_client(tmp_path, user_id) as client:
+        own = client.get(
+            "/api/workspace/files/download", params={"path": f"private-{own_index}.txt"}
+        )
+        other = client.get(
+            "/api/workspace/files/download", params={"path": f"private-{1 - own_index}.txt"}
+        )
+
+    assert own.status_code == 200
+    assert own.content == user_id.encode()
+    assert other.status_code == 404
+
+
+@pytest.mark.parametrize("user_id", ["", "anonymous", "../alice", "alice/bob", "alice.", "..."])
+def test_invalid_identity_cannot_download_default_file(tmp_path: Path, user_id: str) -> None:
+    root = ensure_user_work_dir(tmp_path, "default")
+    (root / "secret.txt").write_bytes(b"default secret")
+
+    with _build_client(tmp_path, user_id) as client:
+        response = client.get("/api/workspace/files/download", params={"path": "secret.txt"})
+
+    assert response.status_code == (401 if user_id == "anonymous" else 403)
+    assert response.content != b"default secret"
 
 
 def test_current_user_downloads_work_dir_file(tmp_path):
