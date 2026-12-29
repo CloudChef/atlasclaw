@@ -3,13 +3,75 @@
  */
 
 import { buildApiUrl, buildAppUrl, rewriteManagedAppUrl } from './config.js'
+import { parseEmbedSurface } from './embed/surface.js?v=32'
 import { clearSession } from './session-manager.js'
 
 const AUTH_STORAGE_KEY = 'atlasclaw_auth_token'
 const AUTH_HEADER_NAME = 'AtlasClaw-Authenticate'
+const EMBED_SURFACE_HEADER_NAME = 'X-AtlasClaw-Embed-Surface'
+const TRUTHY_EMBED_FLAGS = new Set(['1', 'true', 'yes'])
+const FALSY_EMBED_FLAGS = new Set(['0', 'false', 'no'])
 let authTokenEpoch = 0
 
+function parseExplicitEmbedFlag(locationLike) {
+  try {
+    const search = typeof locationLike === 'string'
+      ? new URL(locationLike, 'http://localhost').search
+      : String(locationLike?.search || '')
+    const params = new URLSearchParams(search)
+    const raw = params.get('embedded') || params.get('embed') || params.get('iframe')
+    const normalized = String(raw || '').trim().toLowerCase()
+    if (TRUTHY_EMBED_FLAGS.has(normalized)) return true
+    if (FALSY_EMBED_FLAGS.has(normalized)) return false
+  } catch (_error) {
+    // ignore
+  }
+  return null
+}
+
+function resolveEmbedAuthState(targetWindow = window) {
+  if (!targetWindow) return { embedded: false, surface: 'embedded' }
+  // Same-origin child iframes hosted inside AtlasClaw (e.g. provider UI extensions)
+  // inherit the host AtlasClaw window's embed state instead of triggering self !== top.
+  if (typeof window !== 'undefined' && targetWindow !== window) {
+    try {
+      if (targetWindow.parent === window) {
+        return resolveEmbedAuthState(window)
+      }
+    } catch (_error) {
+      // ignore
+    }
+  }
+  const runtimeSurface = String(targetWindow.__atlasclawEmbedSurface?.surface || '').trim().toLowerCase()
+  let parsed = null
+  try {
+    parsed = parseEmbedSurface(targetWindow.location)
+  } catch (_error) {
+    // ignore
+  }
+  const surface = runtimeSurface || parsed?.surface || 'embedded'
+  const explicitFlag = parseExplicitEmbedFlag(targetWindow.location)
+  if (targetWindow.__atlasclawEmbeddedMode === true || explicitFlag === true || parsed?.embedded) {
+    return { embedded: true, surface }
+  }
+  if (targetWindow.__atlasclawEmbeddedMode === false || explicitFlag === false) {
+    return { embedded: false, surface }
+  }
+  try {
+    return { embedded: targetWindow.self !== targetWindow.top, surface }
+  } catch (_error) {
+    return { embedded: true, surface }
+  }
+}
+
+export function isEmbeddedAuthContext(targetWindow = window) {
+  return resolveEmbedAuthState(targetWindow).embedded
+}
+
 export function redirectToLogin() {
+  if (isEmbeddedAuthContext()) {
+    return
+  }
   const current = `${window.location.pathname}${window.location.search}`
   const target = encodeURIComponent(current || '/')
   window.location.href = buildAppUrl(`/login.html?redirect=${target}`)
@@ -81,11 +143,14 @@ export function installAuthFetchInterceptor(targetWindow = window) {
     new targetWindow.Headers(nextInit.headers || {}).forEach((value, name) => {
       headers.set(name, value)
     })
+    const { embedded: embeddedContext, surface: embedSurface } = resolveEmbedAuthState(targetWindow)
     let token = ''
-    try {
-      token = targetWindow.sessionStorage.getItem(AUTH_STORAGE_KEY) || ''
-    } catch (_error) {
-      // ignore
+    if (!embeddedContext) {
+      try {
+        token = targetWindow.sessionStorage.getItem(AUTH_STORAGE_KEY) || ''
+      } catch (_error) {
+        // ignore
+      }
     }
 
     let url = ''
@@ -105,6 +170,10 @@ export function installAuthFetchInterceptor(targetWindow = window) {
     const isSameOrigin = Boolean(requestUrl && requestUrl.origin === targetWindow.location.origin)
     const isApiRequest = Boolean(isSameOrigin && requestUrl.pathname.includes('/api/'))
     const isLocalLogin = Boolean(isApiRequest && requestUrl.pathname.includes('/api/auth/local/login'))
+    if (isSameOrigin && isApiRequest && embeddedContext) {
+      headers.set(EMBED_SURFACE_HEADER_NAME, embedSurface)
+      headers.delete(AUTH_HEADER_NAME)
+    }
     const suppliedAuthToken = headers.get(AUTH_HEADER_NAME) || ''
     if (
       isSameOrigin && isApiRequest && !isLocalLogin && token
@@ -149,8 +218,9 @@ export function installAuthFetchInterceptor(targetWindow = window) {
 }
 
 export async function checkAuth({ redirect = true } = {}) {
+  const embeddedContext = isEmbeddedAuthContext(window)
   try {
-    const token = getAuthToken()
+    const token = embeddedContext ? '' : getAuthToken()
     const headers = token ? { [AUTH_HEADER_NAME]: token } : {}
 
     const response = await fetch(buildApiUrl('/api/auth/me'), {
@@ -160,10 +230,10 @@ export async function checkAuth({ redirect = true } = {}) {
     })
 
     if (!response.ok) {
-      if (response.status === 401) {
+      if (response.status === 401 && !embeddedContext) {
         clearAuthToken()
       }
-      if (redirect) {
+      if (redirect && !embeddedContext) {
         redirectToLogin()
       }
       return null
@@ -171,7 +241,7 @@ export async function checkAuth({ redirect = true } = {}) {
 
     return await response.json()
   } catch (_error) {
-    if (redirect) {
+    if (redirect && !embeddedContext) {
       redirectToLogin()
     }
     return null

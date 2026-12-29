@@ -18,7 +18,7 @@ import { setupProviderNav } from './components/provider-nav.js'
 import { renderHeader, updateHeaderTitle, updateHeaderTitleText } from './components/header.js'
 import { showToast } from './components/toast.js'
 import { getAgentInfo } from './api-client.js?v=33'
-import { parseEmbedSurface, applySurfaceClasses } from './embed/surface.js?v=31'
+import { parseEmbedSurface, applySurfaceClasses } from './embed/surface.js?v=32'
 import { initializeIntegrationChatSession, startNewSession } from './session-manager.js?v=36'
 import {
   canAccessChannelManagement,
@@ -28,7 +28,7 @@ import {
   canAccessProviderManagement
 } from './permissions.js'
 
-const SCRIPT_VERSION = '59'
+const SCRIPT_VERSION = '60'
 
 /**
  * Route table - lazy loaded page modules
@@ -118,6 +118,21 @@ export function getAuthInfo() {
   return currentAuthInfo
 }
 
+function renderEmbeddedAccessDenied(message) {
+  const pageContent = document.getElementById('page-content')
+  if (!pageContent) return
+  const safeMessage = String(message || 'Access denied. You do not have permission to view this page.')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+  pageContent.innerHTML = `
+    <div class="embed-access-denied" role="alert">
+      <h2>Access Denied</h2>
+      <p>${safeMessage}</p>
+    </div>
+  `
+}
+
 function enforceRouteAccess(route) {
   if (!route?.accessCheck) {
     return true
@@ -127,7 +142,13 @@ function enforceRouteAccess(route) {
     return true
   }
 
-  showToast(route.accessDeniedMessage || 'Access denied. You do not have permission to view this page.', 'error')
+  const deniedMessage = route.accessDeniedMessage || 'Access denied. You do not have permission to view this page.'
+  if (isEmbeddedMode()) {
+    renderEmbeddedAccessDenied(deniedMessage)
+    return false
+  }
+
+  showToast(deniedMessage, 'error')
 
   if (window.__spaRouter) {
     setTimeout(() => {
@@ -152,9 +173,13 @@ export async function initApp() {
     // 1. Install auth fetch interceptor
     installAuthFetchInterceptor()
 
-    // 2. Check auth (redirect to login.html if not authenticated)
-    const authInfo = await checkAuth({ redirect: true })
+    // 2. Check auth (embedded surfaces strictly use host_cookie and show inline denied
+    //    message instead of redirecting to /login.html, avoiding JWT-ignored login loops)
+    const authInfo = await checkAuth({ redirect: !embeddedMode })
     if (!authInfo) {
+      if (embeddedMode) {
+        renderEmbeddedAccessDenied('Authentication required or access denied.')
+      }
       return
     }
     currentAuthInfo = authInfo
@@ -219,12 +244,12 @@ export async function initApp() {
     const router = createRouter(routes, {
       contentContainer: document.getElementById('page-content'),
       onBeforeRoute: (path, route) => {
+        applyEmbeddedRouteMode(path, embeddedMode)
         if (!enforceRouteAccess(route)) {
           return false
         }
 
         ensureRouteStyle(path)
-        applyEmbeddedRouteMode(path, embeddedMode)
         updateSidebarActive(path)
 
         // Update header title
@@ -350,8 +375,9 @@ async function initializeEmbedIntegration() {
 }
 
 function applyEmbeddedRouteMode(path, embeddedMode = isEmbeddedMode()) {
-  const chatEmbeddedMode = embeddedMode && isChatEmbeddedPath(path)
-  const configEmbeddedMode = embeddedMode && isConfigEmbeddedPath(path)
+  const surface = window.__atlasclawEmbedSurface?.surface || null
+  const chatEmbeddedMode = embeddedMode && surface !== 'config' && isChatEmbeddedPath(path)
+  const configEmbeddedMode = embeddedMode && (surface === 'config' || isConfigEmbeddedPath(path))
 
   window.__atlasclawChatEmbeddedMode = chatEmbeddedMode
   window.__atlasclawConfigEmbeddedMode = configEmbeddedMode

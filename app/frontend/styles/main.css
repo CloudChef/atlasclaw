@@ -370,6 +370,89 @@ body.atlas-config-embedded-mode .chat-header {
     display: none;
 }
 
+/* Release the 100vh lock only when embedded config pages opt into auto_height=1, letting the host page scroll naturally without affecting standalone or fixed-height embeds. */
+html.atlas-embed-auto-height,
+html.atlas-embed-auto-height body {
+    height: auto;
+    min-height: 0;
+    overflow: visible;
+    display: block;
+    background: #ffffff;
+}
+
+html.atlas-embed-auto-height .main-content,
+html.atlas-embed-auto-height #page-content,
+html.atlas-embed-auto-height .model-form-page {
+    flex: none;
+    height: auto;
+    min-height: 0;
+    max-height: none;
+    overflow: visible;
+}
+
+html.atlas-embed-auto-height .role-management-shell {
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+}
+
+html.atlas-embed-auto-height .pm-page {
+    max-width: none;
+    margin: 0;
+    padding: 24px;
+}
+
+html.atlas-embed-auto-height .role-management-sidebar {
+    position: static;
+    max-height: 760px;
+}
+
+html.atlas-embed-auto-height .role-list-card {
+    flex-shrink: 0;
+}
+
+html.atlas-embed-auto-height .confirm-dialog,
+html.atlas-embed-auto-height .modal-overlay,
+html.atlas-embed-auto-height .pm-picker-overlay {
+    align-items: start;
+    padding-top: 48px;
+    overflow-y: auto;
+}
+
+html.atlas-embed-auto-height .pm-editor-overlay {
+    align-items: flex-start;
+    overflow-y: auto;
+}
+
+html.atlas-embed-auto-height .pm-dialog {
+    height: auto;
+    max-height: 85vh;
+    margin-top: 24px;
+}
+
+.embed-access-denied {
+    max-width: 520px;
+    margin: 48px auto;
+    padding: 24px;
+    border-radius: 10px;
+    border: 1px solid #ffccc7;
+    background: #fff2f0;
+    color: #a8071a;
+    text-align: center;
+}
+
+.embed-access-denied h2 {
+    margin: 0 0 8px;
+    font-size: 18px;
+}
+
+.embed-access-denied p {
+    margin: 0;
+    font-size: 14px;
+}
+
 .user-pill {
     display: inline-flex;
     align-items: center;

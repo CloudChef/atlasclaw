@@ -9,11 +9,11 @@ from __future__ import annotations
 
 import logging
 from typing import Optional
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlparse
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
-from starlette.responses import JSONResponse, RedirectResponse, Response
+from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from app.atlasclaw.auth.config import AuthConfig
 from app.atlasclaw.auth.jwt_token import issue_atlas_token, verify_atlas_token
@@ -157,13 +157,12 @@ class AuthMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         # Host cookie mode: support both local AtlasClaw admin JWT sessions
-        # and embedded host cookie auth.
-        # AtlasClaw JWT is checked first so backend management login remains available;
-        # if an ambient browser JWT cookie has expired, fall back to host cookie auth
-        # and purge the stale AtlasClaw JWT cookie instead of deadlocking the browser.
+        # and embedded host cookie auth. Embedded surfaces ignore local JWT
+        # so an ambient standalone admin JWT never hijacks host iframes.
         if provider_name == "host_cookie":
+            is_embedded = self._is_embedded_request(request)
             stale_atlas_cookie = False
-            if atlas_credential:
+            if atlas_credential and not is_embedded:
                 try:
                     payload = verify_atlas_token(
                         token=atlas_credential,
@@ -425,7 +424,30 @@ class AuthMiddleware(BaseHTTPMiddleware):
         config = getattr(request.app.state, "config", None)
         base_path = normalize_base_path(getattr(config, "base_path", ""))
         response: Response
-        if request.url.path == "/" or self._is_browser_request(request):
+        if self._is_embedded_request(request):
+            # Never 302-redirect embedded surfaces to /login.html to avoid host iframe login loops.
+            if request.url.path == "/" or self._is_browser_request(request):
+                response = HTMLResponse(
+                    content=(
+                        '<!DOCTYPE html><html><head><meta charset="UTF-8">'
+                        '<style>'
+                        '.embed-access-denied{max-width:520px;margin:48px auto;padding:24px;'
+                        'border-radius:10px;border:1px solid #ffccc7;background:#fff2f0;'
+                        'color:#a8071a;text-align:center;font-family:system-ui,-apple-system,sans-serif;}'
+                        '.embed-access-denied h2{margin:0 0 8px;font-size:18px;}'
+                        '.embed-access-denied p{margin:0;font-size:14px;}'
+                        '</style></head><body>'
+                        '<div class="embed-access-denied" role="alert">'
+                        '<h2>Access Denied</h2>'
+                        '<p>Authentication required or access denied.</p>'
+                        '</div></body></html>'
+                    ),
+                    status_code=403,
+                    headers={"Cache-Control": "no-store"},
+                )
+            else:
+                response = JSONResponse(status_code=401, content={"detail": "Not authenticated"})
+        elif request.url.path == "/" or self._is_browser_request(request):
             provider_name = self._current_provider_name()
 
             # SSO providers (oidc, dingtalk, etc.) redirect to /api/auth/login
@@ -504,6 +526,62 @@ class AuthMiddleware(BaseHTTPMiddleware):
             return token
 
         return ""
+
+    _TRUTHY_EMBED_VALUES = frozenset({"1", "true", "yes"})
+    _FALSY_EMBED_VALUES = frozenset({"0", "false", "no"})
+    _VALID_EMBED_SURFACES = frozenset({"floating", "menu", "config"})
+
+    @classmethod
+    def _parse_embedded_query_flag(cls, getter) -> Optional[bool]:
+        """Return True/False for explicit embedded/embed/iframe query params, or None if unset."""
+        for key in ("embedded", "embed", "iframe"):
+            val = str(getter(key) or "").strip().lower()
+            if val in cls._TRUTHY_EMBED_VALUES:
+                return True
+            if val in cls._FALSY_EMBED_VALUES:
+                return False
+        return None
+
+    @classmethod
+    def _is_embedded_request(cls, request: Request) -> bool:
+        """Detect requests originating from an embedded host iframe surface."""
+        if request.url.path.startswith("/api/embed/") or request.headers.get("x-atlasclaw-embed-surface", "").strip():
+            return True
+
+        explicit = cls._parse_embedded_query_flag(request.query_params.get)
+        if explicit is not None:
+            return explicit
+        surface = str(request.query_params.get("surface") or "").strip().lower()
+        if surface in cls._VALID_EMBED_SURFACES:
+            return True
+
+        referer = request.headers.get("referer", "").strip()
+        if referer:
+            try:
+                parsed_ref = urlparse(referer)
+                ref_netloc = parsed_ref.netloc.strip().lower()
+                allowed_hosts = {
+                    h.split(",")[0].strip().lower()
+                    for h in (
+                        request.url.netloc,
+                        request.headers.get("host", ""),
+                        request.headers.get("x-forwarded-host", ""),
+                    )
+                    if h and h.strip()
+                }
+                if ref_netloc and ref_netloc in allowed_hosts:
+                    ref_params = parse_qs(parsed_ref.query)
+                    ref_explicit = cls._parse_embedded_query_flag(
+                        lambda k: (ref_params.get(k) or [""])[0]
+                    )
+                    if ref_explicit is not None:
+                        return ref_explicit
+                    ref_surface = str((ref_params.get("surface") or [""])[0]).strip().lower()
+                    if ref_surface in cls._VALID_EMBED_SURFACES:
+                        return True
+            except Exception:
+                pass
+        return False
 
     @staticmethod
     def _is_browser_request(request: Request) -> bool:

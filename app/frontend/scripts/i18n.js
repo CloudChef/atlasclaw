@@ -49,24 +49,31 @@ function isTransientLocaleFetchError(error) {
     );
 }
 
+export function normalizeLocaleCode(rawLocale) {
+    const normalized = String(rawLocale || '').trim().replace(/_/g, '-').toLowerCase();
+    if (!normalized) {
+        return null;
+    }
+    return normalized === 'zh' || normalized.startsWith('zh-') ? 'zh-CN' : 'en-US';
+}
+
+export function detectUrlLocale(locationLike = (typeof window !== 'undefined' ? window.location : null)) {
+    try {
+        const search = locationLike?.search || '';
+        const params = new URLSearchParams(search);
+        const raw = params.get('lang');
+        return normalizeLocaleCode(raw);
+    } catch (_error) {
+        return null;
+    }
+}
+
 /**
  * Detect browser language
  * @returns {string} Detected locale code
  */
 export function detectBrowserLocale() {
-    const browserLang = navigator.language || navigator.userLanguage;
-    
-    // Direct match
-    if (SUPPORTED_LOCALES.includes(browserLang)) {
-        return browserLang;
-    }
-    
-    // Prefix match (e.g., 'zh' -> 'zh-CN', 'en' -> 'en-US')
-    const langPrefix = browserLang.split('-')[0];
-    if (langPrefix === 'zh') return 'zh-CN';
-    if (langPrefix === 'en') return 'en-US';
-    
-    return DEFAULT_LOCALE;
+    return normalizeLocaleCode(navigator.language || navigator.userLanguage) || DEFAULT_LOCALE;
 }
 
 /**
@@ -139,8 +146,11 @@ export async function loadLocale(locale) {
  * @returns {Promise<string>} Current locale code
  */
 export async function initI18n() {
-    // Always use browser language
-    const locale = detectBrowserLocale();
+    // Priority: URL ?lang= > saved localStorage > browser language > default en-US
+    const urlLocale = detectUrlLocale();
+    const saved = getSavedLocale();
+    const savedLocale = saved && SUPPORTED_LOCALES.includes(saved) ? saved : null;
+    const locale = urlLocale || savedLocale || detectBrowserLocale();
     
     await loadLocale(locale);
     return currentLocale;

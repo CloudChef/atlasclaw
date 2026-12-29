@@ -305,11 +305,11 @@
     },
     "builtinRoleCatalog": {
       "admin": {
-        "name": "Administrator",
+        "name": "Platform Admin",
         "description": "Full administrative access to manage workspace configuration and access control."
       },
       "user": {
-        "name": "Standard User",
+        "name": "General User",
         "description": "Default collaborator role with access to enabled workspace skills."
       },
       "viewer": {

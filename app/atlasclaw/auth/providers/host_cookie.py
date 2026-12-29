@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import logging
 from typing import Dict
-from urllib.parse import unquote
+from urllib.parse import unquote_plus
 
 from app.atlasclaw.auth.models import AuthResult, AuthenticationError
 from app.atlasclaw.auth.providers.base import AuthProvider
@@ -63,7 +63,7 @@ class HostCookieAuthProvider(AuthProvider):
             if self._display_name_cookie_name
             else ""
         )
-        display_name = unquote(raw_display_name) if raw_display_name else subject
+        display_name = (unquote_plus(raw_display_name).strip() if raw_display_name else "") or subject
 
         user_id = (
             cookies.get(self._user_id_cookie_name, "").strip()

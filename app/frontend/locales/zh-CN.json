@@ -305,11 +305,11 @@
     },
     "builtinRoleCatalog": {
       "admin": {
-        "name": "管理员",
+        "name": "平台管理员",
         "description": "拥有管理工作区配置、访问控制和角色授权的完整权限。"
       },
       "user": {
-        "name": "标准用户",
+        "name": "普通成员",
         "description": "默认协作角色，可使用已经启用的工作区技能。"
       },
       "viewer": {
