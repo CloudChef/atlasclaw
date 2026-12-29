@@ -59,9 +59,11 @@ class StaticFileCacheMiddleware(BaseHTTPMiddleware):
                 }})
         response = await call_next(request)
         path = request.url.path
-        if path.startswith(("/static/", "/scripts/", "/styles/", "/locales/", "/user-content/")) or path in {
+        normalized_path = path.rstrip("/") or "/"
+        if path.startswith(("/static/", "/scripts/", "/styles/", "/locales/", "/user-content/")) or normalized_path in {
             "/",
             "/account",
+            "/account/tokens",
             "/admin/users",
             "/channels",
             "/models",

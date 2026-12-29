@@ -61,8 +61,9 @@
 
             const logicalPath = window.__atlasclawStripBasePath(window.location.pathname)
             const surface = String(params.get('surface') || '').trim().toLowerCase()
-            const pageName = logicalPath.replace(/\/$/, '').split('/').pop()
-            const configEmbeddedMode = embeddedMode && (surface === 'config' || ['models', 'channels', 'providers'].includes(pageName))
+            const normalizedLogicalPath = logicalPath.replace(/\/$/, '')
+            const pageName = normalizedLogicalPath.split('/').pop()
+            const configEmbeddedMode = embeddedMode && (surface === 'config' || normalizedLogicalPath === '/account/tokens' || ['models', 'channels', 'providers'].includes(pageName))
             const chatEmbeddedMode = embeddedMode && logicalPath === '/' && !configEmbeddedMode
             const embedSurface = embeddedMode && ['floating', 'menu'].includes(surface)
             const autoHeightParam = String(params.get('auto_height') || '').trim().toLowerCase()
@@ -96,7 +97,7 @@
     <!-- Deep Chat - loaded globally for chat page -->
     <script type="module" src="__ATLASCLAW_BASE_PATH__/static/deepChat.bundle.js?v=2.5.0"></script>
     <!-- Styles -->
-    <link rel="stylesheet" href="__ATLASCLAW_BASE_PATH__/styles/main.css?v=29">
+    <link rel="stylesheet" href="__ATLASCLAW_BASE_PATH__/styles/main.css?v=31">
     <link rel="stylesheet" href="__ATLASCLAW_BASE_PATH__/styles/provider-extension.css?v=2">
     <link rel="stylesheet" href="__ATLASCLAW_BASE_PATH__/styles/floating-assistant.css?v=40">
     <link rel="stylesheet" href="__ATLASCLAW_BASE_PATH__/styles/channels.css">
@@ -106,7 +107,7 @@
         (() => {
             const routeStyles = [
                 { match: /^\/admin\/users\/?$/, id: 'admin-users-page-css', href: window.__atlasclawBuildUrl('/styles/admin-users.css') },
-                { match: /^\/account\/?$/, id: 'account-settings-page-css', href: window.__atlasclawBuildUrl('/styles/account-settings.css') },
+                { match: /^\/account(?:\/tokens)?\/?$/, id: 'account-settings-page-css', href: window.__atlasclawBuildUrl('/styles/account-settings.css') },
                 { match: /^\/models\/?$/, id: 'models-page-css', href: window.__atlasclawBuildUrl('/styles/models.css?v=60') }
             ]
 
@@ -135,6 +136,6 @@
     <div id="toast-container" class="toast-container"></div>
 
     <!-- SPA Entry Point -->
-    <script type="module" src="__ATLASCLAW_BASE_PATH__/scripts/main.js?v=60"></script>
+    <script type="module" src="__ATLASCLAW_BASE_PATH__/scripts/main.js?v=62"></script>
 </body>
 </html>

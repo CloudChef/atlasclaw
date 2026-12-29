@@ -16,7 +16,6 @@
 import { t, translateIfExists, updatePageTranslations } from '../i18n.js'
 import { showToast } from '../components/toast.js'
 import { buildAssetUrl } from '../config.js'
-import { createProviderUserTokenController } from '../provider-user-token-panel.js'
 
 // ========== Module State ==========
 let mounted = false
@@ -37,7 +36,6 @@ let suppressCardClick = false
 let runtimeStatusPollTimer = null
 let runtimeStatusPollInFlight = false
 let verificationInFlight = false
-let providerTokenController = null
 let provisioningPollTimer = null
 let provisioningPollInFlight = false
 let activeProvisioningSession = null
@@ -278,27 +276,6 @@ function getPageTemplate() {
           </button>
         </div>
         <div id="connectionsSection" style="display: none;"></div>
-        <div id="providerTokenReadinessPanel" style="display: none;">
-          <div class="ch-provider-token-panel">
-            <div class="ch-provider-token-header">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                <path d="M21 2l-2 2"></path>
-                <path d="M15.5 7.5l2 2"></path>
-                <circle cx="7.5" cy="16.5" r="5.5"></circle>
-                <path d="M12 12 22 2"></path>
-              </svg>
-              <div>
-                <h3 data-i18n="channel.providerUserTokensTitle">Provider User Tokens</h3>
-                <p data-i18n="channel.providerUserTokensDescription">Configure personal tokens for provider instances that can be called from channel messages.</p>
-              </div>
-            </div>
-            <p class="ch-provider-token-copy" data-i18n="channel.providerUserTokensImCopy">
-              IM messages can ask the agent to work with configured providers. Those provider calls require the current user's personal user_token for each accessible provider instance.
-            </p>
-            <div id="channelProviderTokenPanel" class="ch-provider-token-table-host"></div>
-          </div>
-        </div>
-        <div id="channelProviderTokenModalHost"></div>
       </div>
 
       <div id="channelEditView" style="display: none;"></div>
@@ -331,19 +308,6 @@ export async function mount(container, { params, route } = {}) {
 
   // Render page HTML
   container.innerHTML = getPageTemplate()
-  providerTokenController = createProviderUserTokenController({
-    container: pageContainer,
-    panelSelector: '#channelProviderTokenPanel',
-    modalHostSelector: '#channelProviderTokenModalHost',
-    idPrefix: 'channel',
-    configureAttribute: 'data-channel-provider-token-configure',
-    closeAttribute: 'data-channel-provider-token-close',
-    modalId: 'channelProviderTokenModal',
-    formId: 'channelProviderTokenForm',
-    inputId: 'channelProviderTokenInput',
-    saveButtonId: 'channelSaveProviderTokenBtn'
-  })
-  providerTokenController.bind()
   channelRailCleanup = bindChannelRailControls()
 
   // Bind delete dialog events
@@ -354,10 +318,7 @@ export async function mount(container, { params, route } = {}) {
   window.addEventListener('popstate', popstateHandler)
 
   // Load channel types
-  const [channels] = await Promise.all([
-    fetchChannelTypes(),
-    providerTokenController.load()
-  ])
+  const channels = await fetchChannelTypes()
   renderChannelTypes(channels)
 
   // Default to the first mockup channel to match the design
@@ -394,12 +355,10 @@ export async function unmount() {
   stopRuntimeStatusPolling()
   stopProvisioningPolling()
   clearProvisioningAutoCloseTimer()
-  providerTokenController?.destroy()
 
   // Reset all module state
   mounted = false
   pageContainer = null
-  providerTokenController = null
   currentChannelType = null
   currentSchema = null
   allChannels = []
@@ -1914,15 +1873,6 @@ async function renderActiveConnections(type) {
   // Show the section
   section.style.display = 'block'
 
-  // Render provider user-token readiness panel
-  const providerPanel = $('#providerTokenReadinessPanel')
-  if (isPlanned) {
-    if (providerPanel) providerPanel.style.display = 'none'
-  } else {
-    if (providerPanel) providerPanel.style.display = 'block'
-    providerTokenController?.render()
-  }
-
   // Bind events
   bindConnectionsEvents()
   updatePageTranslations()
@@ -2280,9 +2230,7 @@ async function handleRouteChange() {
     if (channelListView) channelListView.style.display = 'block'
     if (channelEditView) channelEditView.style.display = 'none'
     const section = $('#connectionsSection')
-    const panel = $('#providerTokenReadinessPanel')
     if (section) section.style.display = 'none'
-    if (panel) panel.style.display = 'none'
   }
 
   restartRuntimeStatusPolling()
@@ -2316,7 +2264,7 @@ async function renderEditView(type, editId) {
   container.innerHTML = `
     <!-- Breadcrumb -->
     <div class="ch-breadcrumb">
-      <a href="#" class="ch-breadcrumb-item" id="breadcrumbBack" data-i18n="channel.title">Channel Management</a>
+      <a href="#" class="ch-breadcrumb-item" id="breadcrumbBack" data-i18n="channel.title">IM Config</a>
       <span class="ch-breadcrumb-separator">›</span>
       <span class="ch-breadcrumb-item">${channelLabel}</span>
       <span class="ch-breadcrumb-separator">›</span>
