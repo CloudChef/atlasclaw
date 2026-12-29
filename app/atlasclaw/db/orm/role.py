@@ -370,13 +370,13 @@ async def _refresh_allowed_runtime_defaults(
 
 BUILTIN_ROLE_DEFINITIONS: tuple[Dict[str, Any], ...] = (
     {
-        "name": "Administrator",
+        "name": "Platform Admin",
         "identifier": "admin",
         "description": "Full administrative access to manage workspace configuration and access control.",
         "permissions": _build_all_enabled_permissions(),
     },
     {
-        "name": "Standard User",
+        "name": "General User",
         "identifier": "user",
         "description": "Default collaborator role with access to enabled workspace skills.",
         "permissions": {

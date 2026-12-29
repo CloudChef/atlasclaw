@@ -267,29 +267,54 @@ describe('i18n Module', () => {
     });
 
     describe('initI18n', () => {
-        test('should initialize with saved locale', async () => {
+        test('should prioritize URL ?lang= over saved locale and browser locale', async () => {
             localStorageMock.store['atlasclaw_locale'] = 'en-US';
-            
-            global.fetch.mockResolvedValueOnce({
-                ok: true,
-                json: () => Promise.resolve({ app: {} })
-            });
-            
-            const { initI18n } = await import('../../app/frontend/scripts/i18n.js');
-            await initI18n();
-            expect(global.fetch).toHaveBeenCalledWith('/locales/en-US.json', { cache: 'no-cache' });
+            global.navigator = { language: 'en-US' };
+            window.history.replaceState({}, '', '/?lang=zh-CN');
+
+            try {
+                global.fetch.mockResolvedValueOnce({
+                    ok: true,
+                    json: () => Promise.resolve({ app: {} })
+                });
+
+                const { initI18n } = await import('../../app/frontend/scripts/i18n.js');
+                const locale = await initI18n();
+                expect(locale).toBe('zh-CN');
+                expect(global.fetch).toHaveBeenCalledWith('/locales/zh-CN.json', { cache: 'no-cache' });
+            } finally {
+                window.history.replaceState({}, '', '/');
+            }
         });
 
-        test('should detect browser locale when no saved preference', async () => {
+        test('should initialize with saved locale ahead of browser locale when URL has no lang param', async () => {
+            localStorageMock.store['atlasclaw_locale'] = 'zh-CN';
             global.navigator = { language: 'en-US' };
-            
+            window.history.replaceState({}, '', '/');
+
             global.fetch.mockResolvedValueOnce({
                 ok: true,
                 json: () => Promise.resolve({ app: {} })
             });
-            
+
             const { initI18n } = await import('../../app/frontend/scripts/i18n.js');
-            await initI18n();
+            const locale = await initI18n();
+            expect(locale).toBe('zh-CN');
+            expect(global.fetch).toHaveBeenCalledWith('/locales/zh-CN.json', { cache: 'no-cache' });
+        });
+
+        test('should detect browser locale when no URL lang or saved preference', async () => {
+            global.navigator = { language: 'en-US' };
+            window.history.replaceState({}, '', '/');
+
+            global.fetch.mockResolvedValueOnce({
+                ok: true,
+                json: () => Promise.resolve({ app: {} })
+            });
+
+            const { initI18n } = await import('../../app/frontend/scripts/i18n.js');
+            const locale = await initI18n();
+            expect(locale).toBe('en-US');
             expect(global.fetch).toHaveBeenCalledWith('/locales/en-US.json', { cache: 'no-cache' });
         });
     });

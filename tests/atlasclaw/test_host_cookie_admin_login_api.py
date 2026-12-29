@@ -198,7 +198,7 @@ def test_host_cookie_mode_auth_me_accepts_configured_host_cookies(tmp_path: Path
             )
             assert users_response.status_code == 200
             assert any(
-                user["username"] == "host-admin"
+                user["username"] == "tenant-a:host-admin"
                 and user["auth_type"] == "cookie"
                 and user["roles"] == {"user": True}
                 for user in users_response.json()["users"]
@@ -220,7 +220,7 @@ def test_host_cookie_subject_can_match_local_username_without_admin_collision(
                     "Host-Authenticate": "host-token",
                     "hostUser": "admin",
                     "hostDisplayName": "Platform%20Administrator",
-                    "hostTenantId": "tenant-a",
+                    "hostTenantId": "default",
                 },
             )
             assert me_response.status_code == 200
@@ -494,7 +494,7 @@ def test_host_cookie_mode_rejects_inactive_cookie_user(tmp_path: Path, monkeypat
             host_user = next(
                 user
                 for user in users_response.json()["users"]
-                if user["username"] == "host-disabled"
+                if user["username"] == "tenant-a:host-disabled"
             )
 
             update_response = client.put(

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from datetime import datetime
 from typing import Any, Mapping, Optional
@@ -21,6 +22,29 @@ from app.atlasclaw.db.schemas import UserCreate
 logger = logging.getLogger(__name__)
 
 DEFAULT_EXTERNAL_USER_ROLES: dict[str, bool] = {"user": True}
+MAX_USERNAME_LENGTH = 100
+
+
+def _db_username_for_result(subject: str, auth_type: str, tenant_id: Optional[str]) -> str:
+    """Resolve DB username with collision-free tenant scoping for host-cookie users.
+
+    - Non-cookie providers (local/oidc/dingtalk) are untouched.
+    - ``default`` tenant keeps plain ``subject`` when it contains no ``:`` (preserving
+      existing ``default`` accounts), and prefixes ``default:`` if ``subject`` contains
+      ``:`` so it can never collide with non-default ``tenant:subject`` namespaces.
+    - Non-default tenants always use ``<tenant>:<subject>``.
+    """
+    if auth_type != "cookie":
+        return subject
+    normalized_tenant = str(tenant_id or "").strip().lower()
+    if not normalized_tenant or normalized_tenant == "default":
+        scoped = f"default:{subject}" if ":" in subject else subject
+    else:
+        scoped = f"{normalized_tenant}:{subject}"
+    if len(scoped) <= MAX_USERNAME_LENGTH:
+        return scoped
+    digest = hashlib.sha256(scoped.encode("utf-8")).hexdigest()[:12]
+    return f"{scoped[:MAX_USERNAME_LENGTH - 13]}#{digest}"
 
 
 def extract_role_identifiers(raw_roles: Any) -> list[str]:
@@ -59,13 +83,15 @@ async def ensure_db_user_for_auth_result(
 ) -> UserModel:
     """Return the DB user for an external identity, creating it when missing.
 
-    External users are keyed by ``AuthResult.subject`` in ``users.username``.
-    New users receive the Standard User role by default. Existing active users
+    External users are stored under ``users.username`` (non-default ``cookie``
+    tenants are scoped as ``<tenant>:<subject>`` via ``_db_username_for_result``).
+    New users receive the General User role by default. Existing active users
     keep their assigned roles; inactive users are rejected without login updates.
     """
     subject = _normalize_subject(result)
     auth_type = _auth_type_for_result(provider, result)
-    user = await UserService.get_by_username(session, subject, auth_type=auth_type)
+    db_username = _db_username_for_result(subject, auth_type, result.tenant_id)
+    user = await UserService.get_by_username(session, db_username, auth_type=auth_type)
     if user is not None:
         if not user.is_active:
             raise AuthenticationError("User account is inactive")
@@ -99,7 +125,7 @@ async def ensure_db_user_for_auth_result(
         user = await UserService.create(
             session,
             UserCreate(
-                username=subject,
+                username=db_username,
                 email=email,
                 password=None,
                 display_name=str(result.display_name or "").strip() or subject,
@@ -112,15 +138,15 @@ async def ensure_db_user_for_auth_result(
         await session.flush()
         await session.refresh(user)
         logger.info(
-            "Created DB user for external auth: provider=%s subject=%s id=%s",
+            "Created DB user for external auth: provider=%s username=%s id=%s",
             provider,
-            subject,
+            db_username,
             user.id,
         )
         return user
     except IntegrityError:
         await session.rollback()
-        user = await UserService.get_by_username(session, subject, auth_type=auth_type)
+        user = await UserService.get_by_username(session, db_username, auth_type=auth_type)
         if user is None:
             raise
         if not user.is_active:

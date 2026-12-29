@@ -8,7 +8,7 @@
  * through the validated postMessage bridge.
  *
  * @param {Location|URL|string} locationLike - Browser location or test URL.
- * @returns {{embedded: boolean, surface: string|null, hostOrigin: string|null, nonce: string|null, integrationMode: boolean}}
+ * @returns {{embedded: boolean, surface: string|null, autoHeight: boolean, hostOrigin: string|null, nonce: string|null, integrationMode: boolean}}
  */
 export function parseEmbedSurface(locationLike = window.location) {
   const url = toUrl(locationLike)
@@ -17,12 +17,14 @@ export function parseEmbedSurface(locationLike = window.location) {
     params.get('embedded') || params.get('embed') || params.get('iframe')
   )
   const requestedSurface = String(params.get('surface') || '').trim().toLowerCase()
-  const surface = ['floating', 'menu'].includes(requestedSurface) ? requestedSurface : null
-  const integrationMode = embedded && !!surface
+  const surface = ['floating', 'menu', 'config'].includes(requestedSurface) ? requestedSurface : null
+  const integrationMode = embedded && ['floating', 'menu'].includes(surface)
+  const autoHeight = embedded && surface === 'config' && parseBooleanParam(params.get('auto_height'))
 
   return Object.freeze({
     embedded,
-    surface: integrationMode ? surface : null,
+    surface: embedded && surface ? surface : null,
+    autoHeight,
     hostOrigin: integrationMode && surface === 'floating'
       ? normalizeOrigin(params.get('host_origin'))
       : null,
@@ -43,6 +45,7 @@ export function applySurfaceClasses(surface, root) {
   if (!root?.classList) return
   root.classList.toggle('atlas-surface-floating', surface?.surface === 'floating')
   root.classList.toggle('atlas-surface-menu', surface?.surface === 'menu')
+  root.classList.toggle('atlas-embed-auto-height', Boolean(surface?.autoHeight))
 }
 
 function toUrl(locationLike) {
