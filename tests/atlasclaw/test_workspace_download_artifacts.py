@@ -14,12 +14,94 @@ from app.atlasclaw.agent.runner_tool.runner_execution_flow_stream import (
     collect_object_action_references_from_tool_results,
     collect_workspace_download_references_from_tool_results,
 )
+from app.atlasclaw.core.security_guard import ensure_user_work_dir
+from app.atlasclaw.core.workspace_downloads import (
+    WorkspaceDownloadError,
+    collect_workspace_download_references_from_payloads,
+    resolve_workspace_download_file,
+    workspace_download_reference_for_path,
+    workspace_download_root,
+)
 
 
 def _user_area(tmp_path: Path, user_id: str, area: str) -> Path:
     root = tmp_path / "users" / user_id / area
     root.mkdir(parents=True, exist_ok=True)
     return root
+
+
+@pytest.mark.parametrize(
+    ("user_id", "directory"),
+    [
+        ("alice@example.com", "alice%40example.com"),
+        ("auth0|123", "auth0%7C123"),
+        ("oidc:sub", "oidc%3Asub"),
+        ("\u5f20\u4e09", "%E5%BC%A0%E4%B8%89"),
+    ],
+)
+def test_artifacts_use_runtime_user_directory(tmp_path: Path, user_id: str, directory: str) -> None:
+    root = ensure_user_work_dir(tmp_path, user_id)
+    artifact = root / "artifact.bin"
+    artifact.write_bytes(b"artifact")
+
+    assert workspace_download_root(tmp_path, user_id) == root
+    assert root == tmp_path / "users" / directory / "work_dir"
+    for candidate in (str(artifact), artifact.name):
+        assert collect_workspace_download_references_from_payloads(
+            [{"artifact_path": candidate}], workspace_path=tmp_path, user_id=user_id
+        ) == [{"path": artifact.name}]
+
+
+def test_artifacts_keep_percent_encoded_identities_isolated(tmp_path: Path) -> None:
+    identities = ["alice@example.com", "alice%40example.com"]
+    roots = [ensure_user_work_dir(tmp_path, identity) for identity in identities]
+    assert roots == [
+        tmp_path / "users" / directory / "work_dir"
+        for directory in ("alice%40example.com", "alice%2540example.com")
+    ]
+    for index, root in enumerate(roots):
+        (root / f"private-{index}.txt").write_bytes(identities[index].encode())
+
+    for index, identity in enumerate(identities):
+        assert workspace_download_root(tmp_path, identity) == roots[index]
+        own = roots[index] / f"private-{index}.txt"
+        other = roots[1 - index] / f"private-{1 - index}.txt"
+        assert collect_workspace_download_references_from_payloads(
+            [{"artifact_path": str(own)}, {"artifact_path": str(other)}],
+            workspace_path=tmp_path,
+            user_id=identity,
+        ) == [{"path": own.name}]
+        assert workspace_download_reference_for_path(
+            other.name, workspace_path=tmp_path, user_id=identity
+        ) is None
+
+
+@pytest.mark.parametrize(
+    "user_id",
+    [
+        "", " \t", "anonymous", "../alice", "alice/bob", "alice\\bob",
+        "alice\x00", ".", "..", "alice.", "...",
+    ],
+)
+def test_invalid_identity_never_falls_back_to_default(tmp_path: Path, user_id: str) -> None:
+    secret = ensure_user_work_dir(tmp_path, "default") / "secret.txt"
+    secret.write_bytes(b"default secret")
+
+    with pytest.raises(WorkspaceDownloadError) as error:
+        workspace_download_root(tmp_path, user_id)
+    assert error.value.reason == "forbidden"
+    with pytest.raises(WorkspaceDownloadError) as error:
+        resolve_workspace_download_file(
+            workspace_path=tmp_path, user_id=user_id, requested_path=secret.name
+        )
+    assert error.value.reason == "forbidden"
+    for candidate in (str(secret), secret.name):
+        assert workspace_download_reference_for_path(
+            candidate, workspace_path=tmp_path, user_id=user_id
+        ) is None
+        assert collect_workspace_download_references_from_payloads(
+            [{"artifact_path": candidate}], workspace_path=tmp_path, user_id=user_id
+        ) == []
 
 
 def test_collects_artifact_from_absolute_artifact_path(tmp_path: Path) -> None:

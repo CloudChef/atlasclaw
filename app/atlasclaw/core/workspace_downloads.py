@@ -11,6 +11,8 @@ import stat
 from typing import Any
 from urllib.parse import unquote
 
+from .user_paths import normalize_runtime_user_id
+
 WORKSPACE_DOWNLOAD_PATH_KEYS: frozenset[str] = frozenset({"artifact_path", "download_path"})
 
 
@@ -34,7 +36,12 @@ def normalize_workspace_user_id(user_id: str) -> str:
         return ""
     if value in {".", ".."} or "/" in value or "\\" in value:
         return ""
-    return value
+    if value.strip(".") == "" or value.endswith("."):
+        return ""
+    normalized = normalize_runtime_user_id(value)
+    if normalized in {"", ".", ".."} or normalized.strip(".") == "" or normalized.endswith("."):
+        return ""
+    return normalized
 
 
 def is_safe_workspace_relative_path(path: str) -> bool:
