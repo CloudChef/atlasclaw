@@ -1,9 +1,10 @@
 {
   "nav": {
     "account": "Account Settings",
+    "tokens": "Access Tokens",
     "models": "Model Management",
     "providers": "Authentication Configuration",
-    "channels": "Channel Management",
+    "channels": "IM Config",
     "users": "User Management",
     "roles": "Role Management",
     "providerManagement": "Provider Management"
@@ -563,7 +564,7 @@
     "enUS": "English"
   },
   "channel": {
-    "title": "Channel Management",
+    "title": "IM Config",
     "name_feishu": "Feishu",
     "name_dingtalk": "DingTalk",
     "name_wecom": "WeCom",
@@ -919,9 +920,6 @@
     "connectionHealth": "Connection Health",
     "averageLatency": "Average Latency",
     "uptime24h": "Uptime (24h)",
-    "providerUserTokensTitle": "Provider User Tokens",
-    "providerUserTokensDescription": "Configure personal tokens for provider instances that can be called from channel messages.",
-    "providerUserTokensImCopy": "IM messages can ask the agent to work with configured providers. Those provider calls require the current user's personal user_token for each accessible provider instance.",
     "channelConnection": "Channel Connection",
     "channelConnectionDesc": "Configure how your AI agents communicate with external platforms. Ensure credentials match your provider's developer console.",
     "configureConnection": "Configure Connection",

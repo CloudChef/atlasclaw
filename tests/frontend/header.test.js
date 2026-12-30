@@ -36,6 +36,7 @@ describe('header.js', () => {
     renderHeader(container, { authInfo: { username: 'alice', is_admin: false } })
 
     expect(container.querySelector('a[href="/account"]')).not.toBeNull()
+    expect(container.querySelector('a[href="/account/tokens"]')).not.toBeNull()
     expect(container.querySelector('a[href="/admin/users"]')).toBeNull()
   })
 
@@ -122,6 +123,7 @@ describe('header.js', () => {
 
     expect(container.querySelector('a[href="/account"]')).not.toBeNull()
     expect(container.querySelector('a[href="/channels"]')).not.toBeNull()
+    expect(container.querySelector('[data-admin-only]')).toBeNull()
     expect(container.querySelector('a[href="/admin/users"]')).toBeNull()
     expect(container.querySelector('a[href="/admin/roles"]')).toBeNull()
     expect(container.querySelector('a[href="/models"]')).toBeNull()

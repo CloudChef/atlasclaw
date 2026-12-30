@@ -28,7 +28,7 @@ import {
   canAccessProviderManagement
 } from './permissions.js'
 
-const SCRIPT_VERSION = '60'
+const SCRIPT_VERSION = '62'
 
 /**
  * Route table - lazy loaded page modules
@@ -59,6 +59,12 @@ const routes = [
     loader: () => import(`./pages/account-settings.js?v=${SCRIPT_VERSION}`),
     auth: true,
     title: 'account.title'
+  },
+  {
+    path: '/account/tokens',
+    loader: () => import(`./pages/account-tokens.js?v=${SCRIPT_VERSION}`),
+    auth: true,
+    title: 'nav.tokens'
   },
   {
     path: '/models',
@@ -105,7 +111,7 @@ let currentAuthInfo = null
 let currentAgentInfo = null
 const ROUTE_STYLES = [
   { match: /^\/admin\/users\/?$/, id: 'admin-users-page-css', href: '/styles/admin-users.css' },
-  { match: /^\/account\/?$/, id: 'account-settings-page-css', href: '/styles/account-settings.css' },
+  { match: /^\/account(?:\/tokens)?\/?$/, id: 'account-settings-page-css', href: '/styles/account-settings.css' },
   { match: /^\/models\/?$/, id: 'models-page-css', href: `/styles/models.css?v=${SCRIPT_VERSION}` },
   { match: /^\/admin\/providers\/?$/, id: 'provider-management-page-css', href: '/styles/provider-management.css' }
 ]
@@ -402,7 +408,7 @@ function isChatEmbeddedPath(path) {
 function isConfigEmbeddedPath(path) {
   const logicalPath = getLogicalPath(path)
   const pageName = logicalPath === '/' ? '' : logicalPath.split('/').pop()
-  return pageName === 'models' || pageName === 'channels' || pageName === 'providers'
+  return logicalPath === '/account/tokens' || pageName === 'models' || pageName === 'channels' || pageName === 'providers'
 }
 
 function isEmbeddedMode() {
@@ -435,6 +441,11 @@ export function getRouter() {
 function ensureRouteStyle(path) {
   const logicalPath = stripBasePath(String(path || window.location.pathname || '').split(/[?#]/, 1)[0] || '/')
   const target = ROUTE_STYLES.find(({ match }) => match.test(logicalPath))
+
+  // Remove account-settings stylesheet when leaving /account* so global modal/toggle rules do not leak.
+  if (!target || target.id !== 'account-settings-page-css') {
+    document.getElementById('account-settings-page-css')?.remove()
+  }
 
   if (!target || document.getElementById(target.id)) {
     return

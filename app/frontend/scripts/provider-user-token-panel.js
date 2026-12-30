@@ -243,8 +243,10 @@ export function createProviderUserTokenController(options = {}) {
     const required = field.required && !hasStoredToken ? 'required' : ''
     const title = text('modalTitle', { provider: meta.name })
 
+    const overlayStyle = modal.topOffset ? ` style="padding-top: ${modal.topOffset}px"` : ''
+
     return `
-      <div id="${escapeHtml(config.modalId)}" class="modal-overlay">
+      <div id="${escapeHtml(config.modalId)}" class="modal-overlay"${overlayStyle}>
         <div class="modal account-provider-token-modal">
           <div class="modal-header">
             <div>
@@ -277,12 +279,29 @@ export function createProviderUserTokenController(options = {}) {
     `
   }
 
+  function computeEmbeddedModalTopOffset() {
+    if (!document.documentElement.classList.contains('atlas-embed-auto-height')) {
+      return 0
+    }
+    try {
+      const frameRect = window.frameElement?.getBoundingClientRect()
+      if (!frameRect || frameRect.top >= 0) {
+        return 0
+      }
+      const maxTop = Math.max(48, document.documentElement.scrollHeight - 420)
+      return Math.min(Math.max(48, Math.round(-frameRect.top) + 48), maxTop)
+    } catch (_error) {
+      return 0
+    }
+  }
+
   function openModal(providerType, instanceName) {
     state.modal = {
       open: true,
       providerType,
       instanceName,
-      error: ''
+      error: '',
+      topOffset: computeEmbeddedModalTopOffset()
     }
     render()
     getContainer()?.querySelector(`#${cssEscape(config.inputId)}`)?.focus()

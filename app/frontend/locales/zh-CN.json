@@ -2,8 +2,9 @@
   "nav": {
     "providers": "认证配置",
     "account": "账户设置",
+    "tokens": "访问令牌",
     "models": "模型管理",
-    "channels": "渠道管理",
+    "channels": "IM 配置",
     "users": "用户管理",
     "roles": "角色管理",
     "providerManagement": "Provider 管理"
@@ -563,7 +564,7 @@
     "enUS": "English"
   },
   "channel": {
-    "title": "渠道管理",
+    "title": "IM 配置",
     "name_feishu": "飞书",
     "name_dingtalk": "钉钉",
     "name_wecom": "企业微信",
@@ -919,9 +920,6 @@
     "connectionHealth": "连接健康",
     "averageLatency": "平均延迟",
     "uptime24h": "运行时间 (24h)",
-    "providerUserTokensTitle": "Provider 用户令牌",
-    "providerUserTokensDescription": "配置频道消息可调用的 Provider 实例个人令牌。",
-    "providerUserTokensImCopy": "IM 消息可以要求 Agent 使用已配置的 Provider 执行工作。这些 Provider 调用需要当前用户为每个可访问 Provider 实例配置个人 user_token。",
     "channelConnection": "频道连接",
     "channelConnectionDesc": "配置您的 AI Agent 与外部平台的通信方式。确保凭据与供应商的开发者控制台一致。",
     "configureConnection": "配置连接",
