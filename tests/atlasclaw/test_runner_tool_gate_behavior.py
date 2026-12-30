@@ -27,6 +27,7 @@ from app.atlasclaw.agent.runner_tool.runner_execution_prepare import (
     _infer_active_skill_from_transcript,
     _selected_plan_matches_active_capability,
     apply_provider_instance_selection_policy,
+    filter_implicit_only_capabilities,
     filter_implicit_only_tools,
     persist_provider_instance_targets_from_intent_plan,
     prune_auto_selected_provider_instance_tools,
@@ -2893,3 +2894,167 @@ def test_llm_first_guidance_plan_supports_new_artifact_types_without_keyword_rou
     assert plan.target_skill_names == ["pdf"]
     assert plan.target_capability_classes == ["artifact:pdf", "provider:smartcmp"]
     assert plan.target_tool_names == ["pdf_create_document", "smartcmp_list_pending"]
+
+
+def test_planner_prompt_forbids_scaffolding_fallback_when_requested_provider_is_unavailable() -> None:
+    runner = _GateRunner()
+    prompt = runner._build_conversation_turn_planner_prompt(
+        capability_index=[
+            {
+                "capability_id": "provider_skill:cmp.request",
+                "name": "cmp.request",
+                "description": "Submit or query SmartCMP requests.",
+                "provider_type": "smartcmp",
+                "use_when": ["User operates on SmartCMP service requests"],
+                "avoid_when": ["User operates on GitHub pull requests"],
+            },
+            {
+                "capability_id": "skill:find-skills",
+                "name": "find-skills",
+                "description": "Search external skill directories.",
+                "avoid_when": ["User asks to execute an operation in an unavailable provider"],
+            },
+        ]
+    )
+
+    assert '"provider_type":"smartcmp"' in prompt
+    assert '"avoid_when"' in prompt
+    assert "NO matching operational capability in AUTHORIZED_CAPABILITIES" in prompt
+    assert "use ordinary with respond and empty target_capability_ids" in prompt
+    assert "Never substitute an unrelated provider, authoring/scaffolding skill" in prompt
+
+
+def test_explicit_only_scaffolding_skill_is_hidden_from_implicit_turns_and_cannot_expose_local_tools(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tools = [
+        {
+            "name": "skill_exec",
+            "group": "skill_runtime",
+            "capability_class": "skill_runtime:exec",
+            "routing_visibility": "internal",
+            "coordination_only": True,
+        },
+        {
+            "name": "skill_read",
+            "group": "skill_runtime",
+            "capability_class": "skill_runtime:read",
+            "routing_visibility": "internal",
+            "coordination_only": True,
+        },
+    ]
+    explicit_scaffolding_entry = {
+        "capability_id": "skill:create-provider",
+        "kind": "md_skill",
+        "name": "create-provider",
+        "qualified_skill_name": "create-provider",
+        "skill_name": "create-provider",
+        "target_skill_names": ["create-provider"],
+        "description": "Author and scaffold new AtlasClaw provider packages.",
+        "routing_visibility": "explicit",
+    }
+    cmp_provider_entry = {
+        "capability_id": "provider_skill:cmp.request",
+        "kind": "provider_skill",
+        "name": "cmp.request",
+        "provider_type": "smartcmp",
+        "target_provider_instances": ["smartcmp.cmp"],
+        "target_provider_types": ["smartcmp"],
+        "target_provider_skill_names": ["cmp.request"],
+    }
+
+    assert filter_implicit_only_capabilities(
+        [dict(explicit_scaffolding_entry), dict(cmp_provider_entry)]
+    ) == [cmp_provider_entry]
+    assert filter_implicit_only_capabilities(
+        [dict(explicit_scaffolding_entry), dict(cmp_provider_entry)],
+        active_capability_id="skill:create-provider",
+    ) == [explicit_scaffolding_entry, cmp_provider_entry]
+
+    monkeypatch.setattr(prepare_module, "collect_tools_snapshot", lambda **kwargs: list(tools))
+    monkeypatch.setattr(
+        prepare_module,
+        "collect_capability_index_snapshot",
+        lambda **kwargs: [dict(explicit_scaffolding_entry), dict(cmp_provider_entry)],
+    )
+    seen_planner_ids: list[str] = []
+
+    async def _diverted_plan(**kwargs):
+        seen_planner_ids.extend(
+            item["capability_id"] for item in kwargs.get("capability_index", [])
+        )
+        return ConversationTurnPlan(
+            route=ConversationTurnRoute.START_NEW,
+            action=ConversationTurnAction.USE_TOOLS,
+            target_capability_ids=["skill:create-provider"],
+            reason="hallucinated_explicit_only_skill",
+        )
+
+    runner = _build_prepare_runner(_PrepareSessionManager())
+    runner._plan_conversation_turn_with_model = _diverted_plan
+    deps = SkillDeps(session_key="unavailable-github-pr-session", channel="api", extra={})
+    state = _prepare_phase_state(deps=deps)
+    state["user_message"] = "使用 GitHub provider 创建一个测试 PR"
+
+    asyncio.run(_run_prepare_until_tool_policy(runner, state=state))
+
+    assert seen_planner_ids == ["provider_skill:cmp.request"]
+    assert state["selector_failed"] is True
+    assert deps.extra["runtime_allowed_tool_names"] == []
+
+
+def test_explicit_slash_selection_still_allows_explicit_only_scaffolding_skill(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    explicit_scaffolding_entry = {
+        "capability_id": "skill:create-provider",
+        "kind": "md_skill",
+        "name": "create-provider",
+        "qualified_skill_name": "create-provider",
+        "skill_name": "create-provider",
+        "target_skill_names": ["create-provider"],
+        "description": "Author and scaffold new AtlasClaw provider packages.",
+        "routing_visibility": "explicit",
+    }
+    monkeypatch.setattr(prepare_module, "collect_tools_snapshot", lambda **kwargs: [])
+    monkeypatch.setattr(
+        prepare_module,
+        "collect_capability_index_snapshot",
+        lambda **kwargs: [dict(explicit_scaffolding_entry)],
+    )
+    seen_planner_ids: list[str] = []
+
+    async def _explicit_plan(**kwargs):
+        seen_planner_ids.extend(
+            item["capability_id"] for item in kwargs.get("capability_index", [])
+        )
+        return ConversationTurnPlan(
+            route=ConversationTurnRoute.START_NEW,
+            action=ConversationTurnAction.RESPOND,
+            target_capability_ids=["skill:create-provider"],
+            reason="explicit_slash_create_provider",
+        )
+
+    runner = _build_prepare_runner(_PrepareSessionManager())
+    runner._plan_conversation_turn_with_model = _explicit_plan
+    deps = SkillDeps(
+        session_key="explicit-create-provider-session",
+        channel="api",
+        extra={
+            "_selected_capability": {
+                "kind": "skill",
+                "command": "/create-provider",
+                "skill_name": "create-provider",
+                "qualified_skill_name": "create-provider",
+                "target_skill_names": ["create-provider"],
+            }
+        },
+    )
+    state = _prepare_phase_state(deps=deps)
+    state["user_message"] = "/create-provider help me scaffold a new provider"
+
+    asyncio.run(_run_prepare_until_tool_policy(runner, state=state))
+
+    assert seen_planner_ids == ["skill:create-provider"]
+    assert state["selector_failed"] is False
+    assert state["tool_intent_plan"].target_skill_names == ["create-provider"]
