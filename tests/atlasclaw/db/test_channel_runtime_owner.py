@@ -71,6 +71,16 @@ async def test_runtime_node_queries_do_not_return_another_nodes_channels(
             ChannelCreate(user_id=user.id, name="Legacy", type="wecom"),
         )
 
+        inactive_user = await UserService.create(
+            session,
+            UserCreate(username="inactive-owner", password="password123", roles={}, is_active=False),
+        )
+        await ChannelConfigService.create(
+            session,
+            ChannelCreate(user_id=inactive_user.id, name="Inactive owner", type="wecom"),
+            runtime_node_id="node-a",
+        )
+
         node_a = await ChannelConfigService.list_active_by_runtime_node(session, "node-a")
         owner_ids = await ChannelConfigService.list_runtime_node_ids_by_user(
             session,

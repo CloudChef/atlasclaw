@@ -1136,3 +1136,28 @@ class TestConnectionEnableDisableAPI:
             headers=other_headers,
         )
         assert disable_response.status_code == 404
+
+
+def test_local_admin_channel_crud_uses_database_id(client, channel_manager):
+    from types import SimpleNamespace
+
+    original = _build_channel_authz
+
+    def local_authz(user_info, *, is_admin):
+        ctx = original(user_info, is_admin=is_admin)
+        ctx.db_user = SimpleNamespace(id="db-id")
+        return ctx
+
+    url = "/api/channels/websocket/connections"
+    headers = {"X-Test-User-Id": "admin"}
+    with patch(__name__ + "._build_channel_authz", local_authz), patch.object(
+        channel_manager, "schedule_background_initialize"
+    ) as start:
+        response = client.post(url, headers=headers, json={"name": "bot", "config": {}, "enabled": True})
+        assert response.status_code == 200
+        cid = response.json()["id"]
+        start.assert_called_once_with("db-id", "websocket", cid)
+        assert client.get(url, headers=headers).json()["connections"][0]["id"] == cid
+        assert client.patch(f"{url}/{cid}", headers=headers, json={"name": "edit"}).status_code == 200
+        assert client.delete(f"{url}/{cid}", headers=headers).is_success
+        assert not client.get(url, headers=headers).json()["connections"]
