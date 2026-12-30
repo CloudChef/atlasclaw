@@ -104,6 +104,19 @@ async def _ensure_owned_channel_connection(
     return channel
 
 
+def _check_ha_user_runtime_owner(owner_ids: set[str], current_node_id: str) -> None:
+    """Reject user Channels owned by another HA runtime node."""
+    if owner_ids and owner_ids != {current_node_id}:
+        owners = ", ".join(sorted(owner_ids))
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"User Channels belong to AtlasClaw runtime node(s) {owners}; "
+                f"current node is {current_node_id}"
+            ),
+        )
+
+
 async def _ensure_ha_user_runtime_owner(
     session: AsyncSession,
     *,
@@ -116,15 +129,7 @@ async def _ensure_ha_user_runtime_owner(
     current_node_id = manager.runtime_node_id
     assert current_node_id is not None
     owner_ids = await ChannelConfigService.list_runtime_node_ids_by_user(session, user_id)
-    if owner_ids and owner_ids != {current_node_id}:
-        owners = ", ".join(sorted(owner_ids))
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                f"User Channels belong to AtlasClaw runtime node(s) {owners}; "
-                f"current node is {current_node_id}"
-            ),
-        )
+    _check_ha_user_runtime_owner(owner_ids, current_node_id)
     claimed_channels = await ChannelConfigService.claim_unassigned_runtime_nodes_by_user(
         session,
         user_id,
@@ -916,8 +921,15 @@ async def update_connection(
     elif data.enabled is True and not was_active:
         manager.schedule_background_initialize(user_id, channel_type, connection_id)
     elif data.config is not None and channel.is_active:
-        await manager.stop_connection(user_id, channel_type, connection_id)
-        manager.schedule_background_initialize(user_id, channel_type, connection_id)
+        if not await manager.has_healthy_matching_connection(
+            channel_type, update_data.config, user_id=user_id, connection_id=connection_id
+        ):
+            await manager.stop_connection(user_id, channel_type, connection_id)
+            manager.schedule_background_initialize(user_id, channel_type, connection_id)
+        else:
+            manager.sync_live_connection_config(
+                user_id, channel_type, connection_id, update_data.config
+            )
     
     # Decrypt config for response
     config = _expand_channel_config_for_response(_decrypt_config(channel.config))
@@ -978,6 +990,7 @@ async def validate_config(
     data: ConfigValidationRequest,
     request: Request,
     manager: ChannelManager = Depends(get_channel_manager),
+    session: AsyncSession = Depends(get_db_session),
     authz: AuthorizationContext = Depends(get_authorization_context),
 ) -> ValidationResponse:
     """Validate channel configuration without saving to database.
@@ -1004,8 +1017,21 @@ async def validate_config(
             validate_ha_channel_mode(handler_class, normalized_config)
         except ValueError as exc:
             return ValidationResponse(valid=False, errors=[str(exc)])
+        owner_ids = await ChannelConfigService.list_runtime_node_ids_by_user(session, user_id)
+        _check_ha_user_runtime_owner(owner_ids, manager.runtime_node_id)
 
     try:
+        if await manager.has_healthy_matching_connection(
+            channel_type,
+            normalized_config,
+            user_id=user_id,
+        ):
+            logger.info(
+                "Config validation reused healthy live connection for %s",
+                channel_type,
+            )
+            return ValidationResponse(valid=True, errors=[])
+
         handler = handler_class(normalized_config)
         result = await asyncio.wait_for(
             handler.validate_config(normalized_config),
@@ -1063,6 +1089,19 @@ async def verify_connection(
             normalized_config = _normalize_channel_config(user_id, config)
         except ValueError as exc:
             return ValidationResponse(valid=False, errors=[str(exc)])
+
+        if await manager.has_healthy_matching_connection(
+            channel_type,
+            normalized_config,
+            user_id=user_id,
+            connection_id=connection_id,
+        ):
+            logger.info(
+                "Connection verification reused healthy live connection for %s (%s)",
+                channel_type,
+                connection_id,
+            )
+            return ValidationResponse(valid=True, errors=[])
 
         handler = handler_class(normalized_config)
         result = await asyncio.wait_for(
