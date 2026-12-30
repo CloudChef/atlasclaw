@@ -249,6 +249,8 @@ class ChannelConfigService:
         """List enabled Channels assigned to one HA runtime node."""
         result = await session.execute(
             select(ChannelModel)
+            .join(UserModel, ChannelModel.user_id == UserModel.id)
+            .where(UserModel.is_active.is_(True))
             .where(ChannelModel.is_active == True)
             .where(ChannelModel.runtime_node_id == runtime_node_id)
             .order_by(ChannelModel.created_at.asc())

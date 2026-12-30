@@ -698,7 +698,7 @@ class TestChannelManager:
                 db_user=owner, role_identifiers=["member"],
                 permissions={"providers": {"provider_permissions": [
                     {"provider_type": "smartcmp", "instance_name": "cmp", "allowed": True}
-                ]}},
+                ]}, "channels": {"channel_permissions": [{"channel_type": "websocket", "allowed": True}]}},
             )
             with (
                 patch("app.atlasclaw.api.deps_context.get_api_context", return_value=ctx),

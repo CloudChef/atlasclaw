@@ -385,6 +385,17 @@ class ChannelManager:
                 logger.error(f"[ChannelManager] No handler found for {instance_key}")
                 return
 
+            from app.atlasclaw.auth.guards import has_channel_type_access
+
+            user_info, authz = await self._resolve_inbound_identity(user_id)
+            if authz is not None and not has_channel_type_access(authz, channel_type):
+                logger.warning(
+                    "[ChannelManager] Owner lacks channel-type permission for %s/%s",
+                    channel_type,
+                    connection_id,
+                )
+                return
+
             await self._acknowledge_message_received(
                 handler,
                 channel_type=channel_type,
@@ -394,7 +405,6 @@ class ChannelManager:
             
             from app.atlasclaw.api.deps_context import build_scoped_deps, get_api_context
 
-            user_info, authz = await self._resolve_inbound_identity(user_id)
             session_key = self._build_channel_session_key(
                 owner_user_id=user_info.user_id,
                 channel_type=channel_type,

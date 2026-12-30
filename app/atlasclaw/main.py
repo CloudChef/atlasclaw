@@ -329,8 +329,11 @@ async def lifespan(app: FastAPI):
     if db_initialized:
         await ensure_default_local_admin(config)
         if db_config.db_type == "sqlite":
-            async with get_db_manager().get_session() as session:
-                await ChannelConfigService.backfill_local_owners(session)
+            try:
+                async with get_db_manager().get_session() as session:
+                    await ChannelConfigService.backfill_local_owners(session)
+            except Exception as exc:
+                print(f"[AtlasClaw] Warning: Failed to backfill local channel owners: {exc}")
 
     # Register built-in channel handlers (enterprise messaging platforms)
     ChannelRegistry.register("feishu", FeishuHandler)
