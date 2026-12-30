@@ -623,3 +623,41 @@ class TestWeComHandler:
         assert inbound.sender_id == "user-789"
         assert inbound.content == "Hello WeCom"
         assert inbound.channel_type == "wecom"
+
+
+def test_wecom_live_match_requires_exact_credentials():
+    from types import SimpleNamespace
+
+    handler = WeComHandler({"bot_id": "robot", "bot_secret": "key"})
+    handler._status = ConnectionStatus.CONNECTED
+    handler._ws_client = SimpleNamespace(is_connected=True)
+    matches = handler.matches_live_connection_config
+    assert matches({"bot_id": "robot", "secret": "key"})
+    assert not matches({"bot_id": "robot ", "secret": "key"})
+    assert not matches({"bot_id": "robot", "secret": " key"})
+    assert not matches({"bot_id": "robot", "secret": "kéy"})
+    assert not matches({"bot_id": "robot", "secret": "key", "connection_mode": "app"})
+    handler._ws_client.is_connected = False
+    assert not matches({"bot_id": "robot", "secret": "key"})
+
+
+@pytest.mark.asyncio
+async def test_wecom_reuse_is_scoped_to_owner_and_target(tmp_path):
+    from types import SimpleNamespace
+    from app.atlasclaw.channels.manager import ChannelManager
+
+    manager = ChannelManager(tmp_path)
+    config = {"bot_id": "bot", "bot_secret": "key"}
+    handler = WeComHandler(config)
+    handler._status = ConnectionStatus.CONNECTED
+    handler._ws_client = SimpleNamespace(is_connected=True)
+    manager._active_connections["idp:alice:wecom:one"] = handler
+    match = manager.has_healthy_matching_connection
+    assert await handler.health_check()
+    assert await match("wecom", config, user_id="idp:alice")
+    assert not await match("wecom", config, user_id="bob")
+    assert not await match("wecom", config)
+    assert not await match("wecom", config, user_id="idp:alice", connection_id="two")
+    handler._ws_client.is_connected = False
+    assert not await handler.health_check()
+    assert not await match("wecom", config, user_id="idp:alice")
