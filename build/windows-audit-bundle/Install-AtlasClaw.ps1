@@ -268,10 +268,6 @@ $currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 & icacls.exe $configDir /inheritance:r /grant:r ("${currentSid}:(OI)(CI)F" -replace '^','*') '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Could not secure the configuration directory.' }
 if (-not $existingConfig) {
-$randomBytes = New-Object byte[] 48
-$rng = [Security.Cryptography.RandomNumberGenerator]::Create()
-try { $rng.GetBytes($randomBytes) } finally { $rng.Dispose() }
-$jwtSecret = [Convert]::ToBase64String($randomBytes)
 $config = [ordered]@{
     base_path = ''
     workspace = @{ path = $workspace.Replace('\','/') }
@@ -288,7 +284,7 @@ $config = [ordered]@{
         primary='configure-model'; fallbacks=@(); temperature=0.2
         tokens=@(@{id='configure-model'; provider='openai'; model='configure-model'; base_url='http://127.0.0.1:11434/v1'; api_key='REPLACE_WITH_MODEL_API_KEY'; api_type='openai'})
     }
-    auth = @{ enabled=$true; provider='local'; local=@{enabled=$true; default_admin_username='admin'; default_admin_password=$adminPasswordPlain}; jwt=@{secret_key=$jwtSecret} }
+    auth = @{ enabled=$true; provider='local'; local=@{enabled=$true; default_admin_username='admin'; default_admin_password=$adminPasswordPlain}; jwt=@{secret_key='${ATLASCLAW_JWT_SECRET}'} }
     service_providers = @{}
     webhook = @{ enabled=$false }
 }
@@ -358,7 +354,7 @@ function Assert-InstallTarget([string]$SourceRoot, [string]$Root, [int]$AppPort,
     if (-not (Test-Path -LiteralPath ([IO.Path]::GetPathRoot($Root)) -PathType Container)) { throw 'The installation drive does not exist.' }
     if ($AppPort -eq $DbPort) { throw 'AtlasClaw and MySQL must use different ports.' }
     if ($HasDependency) {
-        foreach ($name in @('atlasclaw\app\atlasclaw\main.py','atlasclaw\alembic.ini','atlasclaw\requirements.txt','prerequisites\VC_redist.x64.exe','prerequisites\python-3.14.10-amd64.exe','prerequisites\mysql-8.4.13.1-winx64.zip','service\AtlasClawService.exe')) {
+        foreach ($name in @('atlasclaw\app\atlasclaw\main.py','atlasclaw\app\atlasclaw\db\reencrypt_secrets.py','atlasclaw\alembic.ini','atlasclaw\requirements.txt','prerequisites\VC_redist.x64.exe','prerequisites\python-3.14.10-amd64.exe','prerequisites\mysql-8.4.13.1-winx64.zip','service\AtlasClawService.exe')) {
             if (-not (Test-Path -LiteralPath (Join-Path $SourceRoot $name) -PathType Leaf)) { throw "Missing dependence file: $name. Extract the complete audit-report-bundle.zip first." }
         }
         if (-not (Test-Path -LiteralPath (Join-Path $SourceRoot 'atlasclaw\vendor') -PathType Container)) { throw 'Missing offline Python dependencies.' }
@@ -585,7 +581,11 @@ Write-Host '[4/6] Applying database migrations...'
 $env:ATLASCLAW_CONFIG = Join-Path $app 'config\atlasclaw.json'
 $env:PYTHONPATH = [string]$mergeResult.providers_root
 Push-Location -LiteralPath $app
-try { Invoke-Checked $appPython @('-m','alembic','-c',(Join-Path $app 'alembic.ini'),'upgrade','head') }
+try {
+    Invoke-Checked $appPython @('-m','alembic','-c',(Join-Path $app 'alembic.ini'),'upgrade','head')
+    Invoke-Checked $appPython @('-B','-m','app.atlasclaw.db.reencrypt_secrets','--config',$configPath,'--apply')
+    Invoke-Checked $appPython @('-B','-m','app.atlasclaw.db.reencrypt_secrets','--config',$configPath,'--check')
+}
 finally { Pop-Location }
 Invoke-Checked $appPython @((Join-Path $app 'scripts\provider_db_init.py'),'--config',$configPath,'--provider','audit-report')
 Invoke-Checked $appPython @((Join-Path $app 'scripts\verify_bundle_database.py'),'--config',$configPath,'--provider','audit-report')

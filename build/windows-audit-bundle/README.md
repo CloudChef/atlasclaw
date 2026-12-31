@@ -45,9 +45,12 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-AtlasClaw.ps1 
 ```
 
 Install preserves existing configuration and MySQL data when resuming an
-interrupted installation. It merges the audit-report settings into the generated
-or existing Core configuration, runs Core migrations, initializes the Provider
-schema on first install, and requires a healthy service before reporting success.
+interrupted installation. It generates and persists site-unique
+`ATLASCLAW_JWT_SECRET` and `ATLASCLAW_ENCRYPTION_KEY` values in the
+ACL-restricted `atlasclaw\config\.env` file, merges the audit-report settings
+into the generated or existing Core configuration, runs Core migrations,
+initializes the Provider schema on first install, and requires a healthy service
+before reporting success.
 
 ## Upgrade
 
@@ -71,12 +74,15 @@ The existing Python executable and virtual environment location are retained;
 offline package versions are reconciled against the bundle's Core requirements
 and pinned lock using its wheelhouse.
 
-The upgrade runs Core Alembic migrations and idempotent audit-report schema
-initialization before starting the service. If active `running` or `preparing`
-audit tasks are in progress while `AtlasClaw` is running, `Upgrade-AtlasClaw.ps1`
-refuses to interrupt them unless `-Force` is explicitly specified. A failed
-health check is reported as failure and the logs should be inspected before
-retrying.
+The upgrade ensures `atlasclaw\config\.env` contains non-empty runtime JWT and
+AES-256-GCM encryption keys (preserving existing keys), runs Core Alembic
+migrations, re-encrypts any legacy default-key database secrets in a single
+transaction (`app.atlasclaw.db.reencrypt_secrets --apply` and `--check`), and
+runs idempotent audit-report schema initialization before starting the service.
+If active `running` or `preparing` audit tasks are in progress while
+`AtlasClaw` is running, `Upgrade-AtlasClaw.ps1` refuses to interrupt them
+unless `-Force` is explicitly specified. A failed health check is reported as
+failure and the logs should be inspected before retrying.
 
 ## Build from source
 

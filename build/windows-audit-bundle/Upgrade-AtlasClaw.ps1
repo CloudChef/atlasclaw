@@ -158,7 +158,7 @@ $providersPath = $null
 $packageRoot = [IO.Path]::GetFullPath($Package)
 if (-not (Test-Path -LiteralPath $packageRoot -PathType Container)) { throw "Package directory not found: $packageRoot" }
 $payload = Join-Path $packageRoot 'upgrade-payload'
-foreach ($name in @('app','migrations','scripts','extensions\audit-report','alembic.ini','requirements.in','requirements.txt','vendor')) {
+foreach ($name in @('app','app\atlasclaw\db\reencrypt_secrets.py','migrations','scripts','extensions\audit-report','alembic.ini','requirements.in','requirements.txt','vendor')) {
     if (-not (Test-Path -LiteralPath (Join-Path $payload $name))) { throw "Upgrade payload missing allowlisted path: $name" }
 }
 # Validate all destinations before stopping the service.
@@ -245,12 +245,18 @@ foreach ($item in $copyPlan) {
         }
     } else { [IO.File]::Copy($item.Source,$item.Destination,$true) }
 }
+$configDir = Split-Path -Parent $config
+$currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+& icacls.exe $configDir /inheritance:r /grant:r ("${currentSid}:(OI)(CI)F" -replace '^','*') '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Could not secure the configuration directory.' }
 $env:ATLASCLAW_CONFIG = $config
 $env:PYTHONPATH = $providersPath
 Push-Location $app
 try {
     Invoke-Checked $python @('-B',(Join-Path $app 'scripts\configure_bundle.py'),'--config',$config,'--app-root',$app)
     Invoke-Checked $python @('-B','-m','alembic','-c',(Join-Path $app 'alembic.ini'),'upgrade','head')
+    Invoke-Checked $python @('-B','-m','app.atlasclaw.db.reencrypt_secrets','--config',$config,'--apply')
+    Invoke-Checked $python @('-B','-m','app.atlasclaw.db.reencrypt_secrets','--config',$config,'--check')
     Invoke-Checked $python @('-B',(Join-Path $app 'scripts\provider_db_init.py'),'--config',$config,'--provider','audit-report')
     Invoke-Checked $python @('-B',(Join-Path $app 'scripts\verify_bundle_database.py'),'--config',$config,'--provider','audit-report')
 } finally { Pop-Location }

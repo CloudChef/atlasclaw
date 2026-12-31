@@ -117,3 +117,41 @@ def test_reencrypt_cli_exit_codes_and_rollback(tmp_path: Path, monkeypatch: pyte
     assert reencrypt_cli_main(["--check", *args]) == 1
     assert reencrypt_cli_main(["--apply", *args]) == 0
     assert reencrypt_cli_main(["--check", *args]) == 0
+
+
+def test_reencrypt_cli_loads_sidecar_dotenv_and_expands_embedded_vars(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg_dir = tmp_path / "config"
+    data_dir = tmp_path / "data"
+    cfg_dir.mkdir()
+    data_dir.mkdir()
+    db = data_dir / "sidecar.db"
+    cfg = cfg_dir / "atlasclaw.json"
+    cfg.write_text(
+        json.dumps(
+            {
+                "database": {
+                    "type": "sqlite",
+                    "sqlite": {"path": "${TEST_SIDECAR_DATA_DIR}/sidecar.db"},
+                }
+            }
+        ),
+        encoding="utf-8-sig",
+    )
+    (cfg_dir / ".env").write_text(
+        f"ATLASCLAW_ENCRYPTION_KEY={base64.b64encode(NEW_KEY).decode('ascii')}\n"
+        f"TEST_SIDECAR_DATA_DIR={data_dir.as_posix()}\n",
+        encoding="utf-8",
+    )
+
+    async def seed(s):
+        s.add(TokenModel(name="t-sidecar", provider="openai", model="gpt", api_key_encrypted=LEGACY.encrypt("sk-sidecar")))
+
+    asyncio.run(_in_session(db, seed))
+    monkeypatch.delenv("ATLASCLAW_ENCRYPTION_KEY", raising=False)
+    monkeypatch.delenv("TEST_SIDECAR_DATA_DIR", raising=False)
+
+    assert reencrypt_cli_main(["--check", "--config", str(cfg)]) == 1
+    assert reencrypt_cli_main(["--apply", "--config", str(cfg)]) == 0
+    assert reencrypt_cli_main(["--check", "--config", str(cfg)]) == 0
