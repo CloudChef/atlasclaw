@@ -15,7 +15,6 @@ Note: Channel configuration is managed via /api/channels routes.
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 from datetime import datetime
@@ -27,7 +26,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.atlasclaw.core.config import get_config
 from app.atlasclaw.core.provider_catalog import get_provider_catalog_instances
-from app.atlasclaw.core.user_paths import user_runtime_dir
+from app.atlasclaw.core.user_provider_bindings import (
+    load_user_setting_document,
+    merge_user_provider_settings,
+)
 from app.atlasclaw.db import get_db_session_dependency as get_db_session
 from app.atlasclaw.db.schemas import (
     AgentCreate,
@@ -61,6 +63,7 @@ from app.atlasclaw.db.orm.model_token_config import ModelTokenConfigService
 from app.atlasclaw.db.orm.role import RoleService, is_system_managed_builtin_role
 from app.atlasclaw.db.orm.service_provider_config import ServiceProviderConfigService
 from app.atlasclaw.db.orm.user import UserService, verify_password
+from app.atlasclaw.db.orm.user_provider_config import UserProviderConfigService
 from app.atlasclaw.auth.guards import (
     AuthorizationContext,
     ensure_any_permission,
@@ -395,15 +398,6 @@ def _provider_config_to_response(item: object) -> ServiceProviderConfigResponse:
     )
 
 
-def _default_user_setting_document() -> dict[str, object]:
-    """Return the default user_setting.json payload."""
-    return {
-        "channels": {},
-        "providers": {},
-        "preferences": {},
-    }
-
-
 async def _refresh_provider_instances_in_api_context(session: AsyncSession) -> None:
     """Refresh in-memory provider instances after config CRUD operations."""
     ctx = get_api_context()
@@ -420,47 +414,6 @@ async def _refresh_provider_instances_in_api_context(session: AsyncSession) -> N
             for provider_type, instances in provider_instances.items()
             if isinstance(instances, dict)
         }
-
-
-def _get_user_setting_path(workspace_path: str, user_id: str) -> Path:
-    """Return the path to a user's user_setting.json file."""
-    return user_runtime_dir(workspace_path, user_id) / "user_setting.json"
-
-
-def _load_user_setting_document(workspace_path: str, user_id: str) -> dict[str, object]:
-    """Load the user's settings document, creating a default one when absent."""
-    config_path = _get_user_setting_path(workspace_path, user_id)
-    if not config_path.exists():
-        config_path.parent.mkdir(parents=True, exist_ok=True)
-        document = _default_user_setting_document()
-        config_path.write_text(
-            json.dumps(document, indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
-        return document
-
-    try:
-        raw_document = json.loads(config_path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        raw_document = {}
-
-    document = _default_user_setting_document()
-    if isinstance(raw_document, dict):
-        for section_name in document.keys():
-            section_value = raw_document.get(section_name)
-            if isinstance(section_value, dict):
-                document[section_name] = section_value
-    return document
-
-
-def _save_user_setting_document(workspace_path: str, user_id: str, document: dict[str, object]) -> None:
-    """Persist the user's settings document."""
-    config_path = _get_user_setting_path(workspace_path, user_id)
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    config_path.write_text(
-        json.dumps(document, indent=2, ensure_ascii=False),
-        encoding="utf-8",
-    )
 
 
 def _get_provider_template_config(
@@ -1460,15 +1413,35 @@ async def update_my_profile(
     return UserResponse.model_validate(updated)
 
 
+async def _load_my_provider_settings(
+    session: AsyncSession,
+    current_user: UserInfo,
+    authz: AuthorizationContext,
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """Overlay encrypted DB settings on the legacy plaintext user_setting.json fallback."""
+    owner = authz.db_user
+    # Local accounts keep legacy files under username, while API tokens carry the DB user ID.
+    owner_id = (
+        owner.username
+        if current_user.auth_type == "api_token" and owner is not None and owner.auth_type == "local"
+        else current_user.user_id
+    )
+    workspace_path = str(Path(get_config().workspace.path).resolve())
+    file_providers = load_user_setting_document(owner_id, workspace_path)["providers"]
+    db_providers = (
+        await UserProviderConfigService.list_for_user(session, owner.id) if owner is not None else {}
+    )
+    return merge_user_provider_settings(file_providers, db_providers)
+
+
 @router.get("/users/me/provider-settings", response_model=UserProviderSettingsResponse, status_code=200)
 async def get_my_provider_settings(
     current_user: UserInfo = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
     authz: AuthorizationContext = Depends(get_authorization_context),
 ) -> UserProviderSettingsResponse:
     """Get the authenticated user's provider credentials bound to system templates."""
-    workspace_path = str(Path(get_config().workspace.path).resolve())
-    document = _load_user_setting_document(workspace_path, current_user.user_id)
-    providers = document.get("providers", {})
+    providers = await _load_my_provider_settings(session, current_user, authz)
     redacted_providers = _redact_user_provider_settings(providers)
     return UserProviderSettingsResponse(
         providers=_filter_user_provider_settings_for_authz(authz, redacted_providers)
@@ -1488,18 +1461,11 @@ async def update_my_provider_settings(
         provider_data.provider_type,
         provider_data.instance_name,
     )
-    workspace_path = str(Path(get_config().workspace.path).resolve())
-    document = _load_user_setting_document(workspace_path, current_user.user_id)
-    providers = document.setdefault("providers", {})
-    if not isinstance(providers, dict):
-        providers = {}
-        document["providers"] = providers
+    if authz.db_user is None:
+        raise HTTPException(status_code=403, detail="Workspace user account is required")
 
+    providers = await _load_my_provider_settings(session, current_user, authz)
     provider_bucket = providers.setdefault(provider_data.provider_type, {})
-    if not isinstance(provider_bucket, dict):
-        provider_bucket = {}
-        providers[provider_data.provider_type] = provider_bucket
-
     existing_entry = provider_bucket.get(provider_data.instance_name)
     existing_config = (
         existing_entry.get("config", {})
@@ -1516,13 +1482,19 @@ async def update_my_provider_settings(
         provider_instances=provider_instances,
     )
 
+    await UserProviderConfigService.upsert(
+        session,
+        user_id=authz.db_user.id,
+        provider_type=provider_data.provider_type,
+        instance_name=provider_data.instance_name,
+        config=normalized_config,
+    )
     provider_bucket[provider_data.instance_name] = {
         "configured": True,
         "config": normalized_config,
         "updated_at": datetime.utcnow().isoformat() + "Z",
     }
 
-    _save_user_setting_document(workspace_path, current_user.user_id, document)
     redacted_providers = _redact_user_provider_settings(providers)
     return UserProviderSettingsResponse(
         providers=_filter_user_provider_settings_for_authz(authz, redacted_providers)

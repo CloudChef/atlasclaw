@@ -47,6 +47,8 @@ from app.atlasclaw.skills.registry import MdSkillEntry, SkillRegistry
 _PROVIDER_SKILL_RE = re.compile(
     r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?\.[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
 )
+_ENV_VAR_NAME_RE = re.compile(r"[A-Z][A-Z0-9_]*")
+_WEAK_WEBHOOK_SECRETS = frozenset({"sk-for-smartcmp-preapproval-token"})
 _ROBOT_AUTH_KEY = "robot_auth"
 _ROBOT_PROFILE_KEY = "robot_profile"
 _PROVIDER_INSTANCE_KEY = "provider_instance"
@@ -254,15 +256,23 @@ class WebhookDispatchManager:
 
 
 def _resolve_webhook_system_secret(system: WebhookSystemConfig) -> str:
-    """Resolve sk_env as an env var name first, then as a direct secret."""
+    """Resolve sk_env as an env var name first, then as a direct secret.
+
+    Unexpanded ``${...}`` placeholders, unset env var names, and known example
+    secrets resolve to an empty secret so the webhook system fails closed.
+    """
     configured = (system.sk_env or "").strip()
-    if not configured:
+    if not configured or "${" in configured:
         return ""
 
     env_value = os.environ.get(configured)
     if env_value is not None:
-        return env_value.strip()
-    return configured
+        secret = env_value.strip()
+    elif _ENV_VAR_NAME_RE.fullmatch(configured):
+        return ""
+    else:
+        secret = configured
+    return "" if secret in _WEAK_WEBHOOK_SECRETS else secret
 
 
 def redact_webhook_payload(payload: dict[str, Any], *, provider_type: str = "") -> dict[str, Any]:

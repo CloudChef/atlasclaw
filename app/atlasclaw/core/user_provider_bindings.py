@@ -406,14 +406,33 @@ def get_provider_template_config(
     return dict(template_config) if isinstance(template_config, dict) else None
 
 
+def merge_user_provider_settings(
+    file_providers: dict[str, Any],
+    db_providers: dict[str, Any],
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """Overlay DB-stored entries on the legacy plaintext user_setting.json entries."""
+    merged = {
+        provider_type: dict(bucket)
+        for provider_type, bucket in file_providers.items()
+        if isinstance(bucket, dict)
+    }
+    for provider_type, bucket in db_providers.items():
+        merged.setdefault(provider_type, {}).update(bucket)
+    return merged
+
+
 def _get_user_provider_entry(
     user_id: str,
     provider_type: str,
     instance_name: str,
     workspace_path: Optional[str] = None,
+    user_providers: Optional[dict[str, Any]] = None,
 ) -> Optional[dict[str, Any]]:
-    document = load_user_setting_document(user_id, workspace_path)
-    providers = document.get("providers", {})
+    if user_providers is not None:
+        providers = user_providers
+    else:
+        document = load_user_setting_document(user_id, workspace_path)
+        providers = document.get("providers", {})
     if not isinstance(providers, dict):
         return None
 
@@ -432,6 +451,7 @@ def resolve_user_provider_instance(
     workspace_path: Optional[str] = None,
     runtime_context: Optional[dict[str, Any]] = None,
     provider_templates: Optional[dict[str, dict[str, dict[str, Any]]]] = None,
+    user_providers: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Resolve a user-configured provider instance to a runtime-ready config."""
     binding_value = f"{provider_type}/{instance_name}"
@@ -448,13 +468,20 @@ def resolve_user_provider_instance(
     if template_config is None:
         raise ValueError(f"Provider binding '{binding_value}' was not found")
 
-    user_entry = _get_user_provider_entry(user_id, provider_type, instance_name, workspace_path)
+    user_entry = _get_user_provider_entry(
+        user_id,
+        provider_type,
+        instance_name,
+        workspace_path,
+        user_providers=user_providers,
+    )
     if not isinstance(user_entry, dict) and resolved_instance_name != instance_name:
         user_entry = _get_user_provider_entry(
             user_id,
             provider_type,
             resolved_instance_name,
             workspace_path,
+            user_providers=user_providers,
         )
     if not isinstance(user_entry, dict) or not bool(user_entry.get("configured")):
         raise ValueError(
@@ -481,10 +508,17 @@ def build_user_provider_instances(
     workspace_path: Optional[str] = None,
     runtime_context: Optional[dict[str, Any]] = None,
     provider_templates: Optional[dict[str, dict[str, dict[str, Any]]]] = None,
+    db_providers: Optional[dict[str, dict[str, dict[str, Any]]]] = None,
 ) -> dict[str, dict[str, dict[str, Any]]]:
-    """Return resolved provider instances configured for a user."""
+    """Return resolved provider instances configured for a user.
+
+    ``db_providers`` (encrypted DB entries) override same-instance entries from
+    the legacy plaintext user_setting.json, which stays a read-only fallback.
+    """
     document = load_user_setting_document(user_id, workspace_path)
     providers = document.get("providers", {})
+    if db_providers:
+        providers = merge_user_provider_settings(providers, db_providers)
     if not isinstance(providers, dict):
         return {}
 
@@ -513,6 +547,7 @@ def build_user_provider_instances(
                     workspace_path,
                     runtime_context=runtime_context,
                     provider_templates=provider_templates,
+                    user_providers=providers,
                 )
             except ValueError:
                 continue

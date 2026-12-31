@@ -135,6 +135,36 @@ class ServiceProviderConfigModel(Base):
         )
 
 
+class UserProviderConfigModel(Base):
+    """Per-user provider credentials stored encrypted at rest in database."""
+
+    __tablename__ = "user_provider_configs"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id",
+            "provider_type",
+            "instance_name",
+            name="uq_user_provider_instance",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    user_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    provider_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    instance_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    config: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=_utcnow_naive, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=_utcnow_naive, onupdate=_utcnow_naive, nullable=False
+    )
+
+
 class UserModel(Base):
     """User account for authentication and authorization.
 

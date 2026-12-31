@@ -21,6 +21,7 @@ from unittest.mock import patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.atlasclaw.api.api_routes import router as api_router
@@ -34,6 +35,8 @@ from app.atlasclaw.db.database import DatabaseConfig, DatabaseManager, init_data
 from app.atlasclaw.db.orm.role import RoleService
 from app.atlasclaw.db.orm.service_provider_config import ServiceProviderConfigService
 from app.atlasclaw.db.orm.user import UserService
+from app.atlasclaw.db.orm.user_provider_config import UserProviderConfigService
+from app.atlasclaw.db.models import UserProviderConfigModel
 from app.atlasclaw.db.schemas import RoleCreate, ServiceProviderConfigCreate, UserCreate, UserUpdate
 from app.atlasclaw.session.manager import SessionManager
 from app.atlasclaw.session.queue import SessionQueue
@@ -123,6 +126,21 @@ def _cleanup_manager(manager):
     asyncio.run(manager.close())
 
 
+def _saved_provider_settings(manager: DatabaseManager) -> dict:
+    """Return testuser's decrypted DB provider settings after checking rows are encrypted."""
+
+    async def _load() -> dict:
+        async with manager.get_session() as session:
+            user = await UserService.get_by_username(session, "testuser", auth_type="local")
+            rows = await session.scalars(
+                select(UserProviderConfigModel).where(UserProviderConfigModel.user_id == user.id)
+            )
+            assert all(row.config.startswith("v1:") for row in rows)
+            return await UserProviderConfigService.list_for_user(session, user.id)
+
+    return asyncio.run(_load())
+
+
 def _create_provider_config_sync(
     manager: DatabaseManager,
     *,
@@ -207,6 +225,7 @@ def _patch_runtime_config(
     config = SimpleNamespace(
         workspace=SimpleNamespace(path=str(workspace_path)),
         service_providers=service_providers or {},
+        providers_root=str(workspace_path / "providers"),
     )
     with patch("app.atlasclaw.api.api_routes.get_config", return_value=config), patch(
         "app.atlasclaw.core.provider_catalog.get_config",
@@ -719,9 +738,10 @@ class TestUserProfileAPI:
             )
 
         assert resp.status_code == 200
-        saved = json.loads((workspace_path / "users" / "testuser" / "user_setting.json").read_text(encoding="utf-8"))
-        assert saved["providers"]["smartcmp"]["default"]["config"]["user_token"] == "secret-token"
-        assert "base_url" not in saved["providers"]["smartcmp"]["default"]["config"]
+        saved_providers = _saved_provider_settings(manager)
+        assert saved_providers["smartcmp"]["default"]["config"]["user_token"] == "secret-token"
+        assert "base_url" not in saved_providers["smartcmp"]["default"]["config"]
+        assert not (workspace_path / "users" / "testuser" / "user_setting.json").exists()
 
         _cleanup_manager(manager)
 
@@ -758,10 +778,8 @@ class TestUserProfileAPI:
             )
 
         assert resp.status_code == 200
-        saved = json.loads(
-            (workspace_path / "users" / "testuser" / "user_setting.json").read_text(encoding="utf-8")
-        )
-        persisted = saved["providers"]["smartcmp"]["db-managed"]["config"]
+        saved_providers = _saved_provider_settings(manager)
+        persisted = saved_providers["smartcmp"]["db-managed"]["config"]
         assert persisted["auth_type"] == ["provider_token", "user_token"]
         assert persisted["user_token"] == "secret-token"
         assert "provider_token" not in persisted
@@ -824,11 +842,9 @@ class TestUserProfileAPI:
             )
 
         assert resp.status_code == 200
-        saved = json.loads(
-            (workspace_path / "users" / "testuser" / "user_setting.json").read_text(encoding="utf-8")
-        )
-        assert saved["providers"]["smartcmp"]["default"]["config"]["auth_type"] == "user_token"
-        assert saved["providers"]["smartcmp"]["default"]["config"]["user_token"] == "secret-token"
+        saved_providers = _saved_provider_settings(manager)
+        assert saved_providers["smartcmp"]["default"]["config"]["auth_type"] == "user_token"
+        assert saved_providers["smartcmp"]["default"]["config"]["user_token"] == "secret-token"
 
         _cleanup_manager(manager)
 
@@ -866,14 +882,12 @@ class TestUserProfileAPI:
             )
 
         assert resp.status_code == 200
-        saved = json.loads(
-            (workspace_path / "users" / "testuser" / "user_setting.json").read_text(encoding="utf-8")
-        )
-        assert saved["providers"]["smartcmp"]["default"]["config"]["auth_type"] == [
+        saved_providers = _saved_provider_settings(manager)
+        assert saved_providers["smartcmp"]["default"]["config"]["auth_type"] == [
             "cookie",
             "user_token",
         ]
-        assert saved["providers"]["smartcmp"]["default"]["config"]["user_token"] == "secret-token"
+        assert saved_providers["smartcmp"]["default"]["config"]["user_token"] == "secret-token"
 
         _cleanup_manager(manager)
 
@@ -911,10 +925,8 @@ class TestUserProfileAPI:
             )
 
         assert resp.status_code == 200
-        saved = json.loads(
-            (workspace_path / "users" / "testuser" / "user_setting.json").read_text(encoding="utf-8")
-        )
-        persisted = saved["providers"]["smartcmp"]["default"]["config"]
+        saved_providers = _saved_provider_settings(manager)
+        persisted = saved_providers["smartcmp"]["default"]["config"]
         assert persisted["auth_type"] == ["cookie", "user_token"]
         assert persisted["user_token"] == "secret-token"
         assert "cookie" not in persisted
@@ -956,10 +968,8 @@ class TestUserProfileAPI:
             )
 
         assert resp.status_code == 200
-        saved = json.loads(
-            (workspace_path / "users" / "testuser" / "user_setting.json").read_text(encoding="utf-8")
-        )
-        persisted = saved["providers"]["smartcmp"]["default"]["config"]
+        saved_providers = _saved_provider_settings(manager)
+        persisted = saved_providers["smartcmp"]["default"]["config"]
         assert persisted["auth_type"] == ["provider_token", "user_token"]
         assert persisted["user_token"] == "secret-token"
         assert "provider_token" not in persisted
@@ -1001,10 +1011,7 @@ class TestUserProfileAPI:
 
         assert resp.status_code == 422
         assert "does not support user-owned user_token" in resp.json()["detail"]
-        saved = json.loads(
-            (workspace_path / "users" / "testuser" / "user_setting.json").read_text(encoding="utf-8")
-        )
-        assert saved["providers"] == {}
+        assert _saved_provider_settings(manager) == {}
 
         _cleanup_manager(manager)
 
@@ -1041,10 +1048,44 @@ class TestUserProfileAPI:
 
         assert resp.status_code == 422
         assert resp.json()["detail"] == "user_token is required for user-owned provider settings"
-        saved = json.loads(
-            (workspace_path / "users" / "testuser" / "user_setting.json").read_text(encoding="utf-8")
-        )
-        assert saved["providers"] == {}
+        assert _saved_provider_settings(manager) == {}
+
+        _cleanup_manager(manager)
+
+    def test_get_my_provider_settings_overlays_db_on_user_setting_file(self, tmp_path):
+        """DB entries override the same instance; other user_setting.json entries stay as fallback."""
+        manager = _init_database_sync(tmp_path)
+        for instance_name in ("default", "legacy"):
+            _grant_provider_access_sync(manager, provider_type="smartcmp", instance_name=instance_name)
+        client = _build_client(tmp_path, _get_auth_config())
+        token = _login_as(client, "testuser", "testpass123")
+        workspace_path = tmp_path / "workspace"
+        setting_path = workspace_path / "users" / "testuser" / "user_setting.json"
+        setting_path.parent.mkdir(parents=True, exist_ok=True)
+        file_entry = {
+            "configured": True,
+            "config": {"auth_type": "user_token", "user_token": "file-token"},
+            "updated_at": "2026-04-13T10:00:00Z",
+        }
+        legacy_document = {"providers": {"smartcmp": {"default": file_entry, "legacy": file_entry}}}
+        setting_path.write_text(json.dumps(legacy_document), encoding="utf-8")
+
+        with _patch_runtime_config(
+            workspace_path,
+            service_providers={"smartcmp": {"default": {"base_url": "https://cmp", "auth_type": "user_token"}}},
+        ):
+            client.put(
+                "/api/users/me/provider-settings",
+                json={"provider_type": "smartcmp", "instance_name": "default", "config": {"user_token": "db-token"}},
+                headers={"AtlasClaw-Authenticate": token},
+            )
+            resp = client.get("/api/users/me/provider-settings", headers={"AtlasClaw-Authenticate": token})
+
+        providers = resp.json()["providers"]["smartcmp"]
+        assert providers["default"]["updated_at"] != file_entry["updated_at"]
+        assert providers["legacy"]["updated_at"] == file_entry["updated_at"]
+        assert json.loads(setting_path.read_text(encoding="utf-8")) == legacy_document
+        assert _saved_provider_settings(manager)["smartcmp"]["default"]["config"]["user_token"] == "db-token"
 
         _cleanup_manager(manager)
 

@@ -19,7 +19,7 @@ from ...core.security_guard import encode_if_untrusted
 from ...core.config import get_config
 from ...core.token_pool import ModelNotConfiguredError
 from ...session.context import SessionKey, TranscriptEntry
-from ..deps_context import APIContext, build_scoped_deps
+from ..deps_context import APIContext, build_scoped_deps, load_db_provider_settings
 
 logger = logging.getLogger(__name__)
 
@@ -411,6 +411,7 @@ async def execute_agent_run(
                 and isinstance(request_context.get("_selected_capability"), dict)
                 else None
             ),
+            db_provider_settings=await load_db_provider_settings(authorization_context),
         )
 
         def publish_progress(state: str, message: str, metadata: dict[str, Any]) -> None:

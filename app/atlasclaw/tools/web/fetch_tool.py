@@ -47,8 +47,14 @@ BLOCKED_HOSTNAMES = {
     "localhost",
     "localhost.localdomain",
     "metadata.google.internal",
+    "metadata.goog",
 }
 BLOCKED_HOST_SUFFIXES = (".localhost", ".local", ".internal")
+_CLOUD_METADATA_IPS = frozenset({
+    ipaddress.ip_address("169.254.169.254"),
+    ipaddress.ip_address("100.100.100.200"),
+    ipaddress.ip_address("fd00:ec2::254"),
+})
 _FETCH_CACHE: dict[str, tuple[float, str, dict[str, object]]] = {}
 
 
@@ -120,6 +126,10 @@ def _is_private_or_special_ip(address: str) -> bool:
         ip_obj = ipaddress.ip_address(address)
     except ValueError:
         return False
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        ip_obj = ip_obj.ipv4_mapped
+    if ip_obj in _CLOUD_METADATA_IPS:
+        return True
     return (
         ip_obj.is_private
         or ip_obj.is_loopback
@@ -128,6 +138,13 @@ def _is_private_or_special_ip(address: str) -> bool:
         or ip_obj.is_reserved
         or ip_obj.is_unspecified
     )
+
+
+async def assert_safe_public_url(target_url: str) -> None:
+    """Validate that a target URL uses http(s) and resolves only to public IP addresses."""
+    _assert_http_https_url(target_url)
+    parsed = urlsplit((target_url or "").strip())
+    await _assert_public_hostname(parsed.hostname or "")
 
 
 async def _assert_public_hostname(hostname: str) -> None:

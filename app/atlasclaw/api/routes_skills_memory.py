@@ -28,7 +28,7 @@ from app.atlasclaw.memory.manager import MemoryManager, MemoryType
 from app.atlasclaw.skills.frontmatter import parse_frontmatter
 from app.atlasclaw.skills.registry import validate_skill_name
 from app.atlasclaw.skills.permission_service import skill_permission_service
-from .deps_context import APIContext, build_scoped_deps, get_api_context
+from .deps_context import APIContext, build_scoped_deps, get_api_context, load_db_provider_settings
 from .routes_agent import _filter_enabled_provider_instances
 from .services.run_service import build_provider_config
 from .schemas import (
@@ -281,7 +281,8 @@ def register_skills_memory_routes(router: APIRouter) -> None:
             instance_name, _, name = name.rpartition(".")
             providers = await _filter_enabled_provider_instances(ctx=ctx, provider_instances=build_provider_config(ctx))
             deps = build_scoped_deps(ctx, authz.user, f"skills:{authz.user.user_id}",
-                                     authorization_context=authz, provider_config=providers)
+                                     authorization_context=authz, provider_config=providers,
+                                     db_provider_settings=await load_db_provider_settings(authz))
             tool = next((t for t in deps.extra["tools_snapshot"] if t["name"] == name), None)
             if not tool:
                 raise HTTPException(403, "Skill execution is not permitted")

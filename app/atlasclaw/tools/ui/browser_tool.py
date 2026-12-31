@@ -16,10 +16,21 @@ import time
 from typing import Optional, Any, TYPE_CHECKING
 
 from app.atlasclaw.tools.base import ToolResult
+from app.atlasclaw.tools.web.fetch_tool import assert_safe_public_url
 
 if TYPE_CHECKING:
     from pydantic_ai import RunContext
     from app.atlasclaw.core.deps import SkillDeps
+
+
+async def _browser_route_guard(route: Any) -> None:
+    """Abort requests, including redirects, to non-HTTP(S), private, or metadata targets."""
+    try:
+        await assert_safe_public_url(route.request.url)
+    except (ValueError, RuntimeError):
+        await route.abort("blockedbyclient")
+        return
+    await route.continue_()
 
 
 class BrowserManager:
@@ -48,6 +59,7 @@ class BrowserManager:
         self._playwright = await async_playwright().start()
         self._browser = await self._playwright.chromium.launch(headless=self._headless)
         self._page = await self._browser.new_page()
+        await self._page.route("**/*", _browser_route_guard)
         return self._page
 
     async def cleanup(self) -> None:
@@ -154,6 +166,10 @@ async def _dispatch_action(
     if action == "navigate":
         if not url:
             return ToolResult.error("url is required for navigate action")
+        try:
+            await assert_safe_public_url(url)
+        except (ValueError, RuntimeError) as exc:
+            return ToolResult.error(f"Blocked navigation target: {exc}")
         await page.goto(url, timeout=timeout_ms)
         title = await page.title()
         return ToolResult.text(
