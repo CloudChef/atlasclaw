@@ -16,7 +16,6 @@ LLM_API_KEY="${LLM_API_KEY:-}"
 
 ADMIN_USERNAME="${ADMIN_USERNAME:-admin}"
 ADMIN_PASSWORD="${ADMIN_PASSWORD:-admin}"
-JWT_SECRET_KEY="${JWT_SECRET_KEY:-atlasclaw-docker-secret-CHANGE-ME}"
 
 require_cmd() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -32,6 +31,7 @@ compose() {
 require_cmd docker
 require_cmd curl
 require_cmd chmod
+require_cmd openssl
 
 if [ "$INSTALL_PROVIDERS" = "true" ]; then
   require_cmd unzip
@@ -51,6 +51,67 @@ if [ ! -f docker-compose.yml ]; then
 else
   echo "docker-compose.yml already exists, keeping existing file."
 fi
+
+ensure_env_secrets() {
+  local env_file="$1"
+  local jwt_val="" enc_val="" line trimmed key val inner changed=0
+  local kept_lines=() add_lines=()
+
+  if [ -f "$env_file" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      trimmed="${line#"${line%%[![:space:]]*}"}"
+      if [[ "$trimmed" != \#* && "$trimmed" == *=* ]]; then
+        key="${trimmed%%=*}"
+        key="${key%"${key##*[![:space:]]}"}"
+        val="${trimmed#*=}"
+        val="${val#"${val%%[![:space:]]*}"}"
+        val="${val%"${val##*[![:space:]]}"}"
+        inner="$val"
+        if [[ ( "$inner" == \"*\" || "$inner" == \'*\' ) && ${#inner} -ge 2 ]]; then
+          inner="${inner:1:${#inner}-2}"
+          inner="${inner#"${inner%%[![:space:]]*}"}"
+          inner="${inner%"${inner##*[![:space:]]}"}"
+        fi
+        if [ "$key" = "ATLASCLAW_JWT_SECRET" ]; then
+          if [ -z "$inner" ]; then changed=1; continue; fi
+          jwt_val="$inner"
+        elif [ "$key" = "ATLASCLAW_ENCRYPTION_KEY" ]; then
+          if [ -z "$inner" ]; then changed=1; continue; fi
+          enc_val="$inner"
+        fi
+      fi
+      kept_lines+=("$line")
+    done < "$env_file"
+  else
+    changed=1
+  fi
+
+  if [ -z "$jwt_val" ]; then
+    add_lines+=("ATLASCLAW_JWT_SECRET=${ATLASCLAW_JWT_SECRET:-${JWT_SECRET_KEY:-$(openssl rand -hex 32)}}")
+    changed=1
+  fi
+  if [ -z "$enc_val" ]; then
+    add_lines+=("ATLASCLAW_ENCRYPTION_KEY=${ATLASCLAW_ENCRYPTION_KEY:-$(openssl rand -base64 32 | tr -d '\n')}")
+    changed=1
+  fi
+
+  if [ "$changed" -eq 1 ]; then
+    local tmp_env
+    tmp_env="$(umask 077 && mktemp "${env_file}.XXXXXX")"
+    {
+      if [ "${#kept_lines[@]}" -gt 0 ]; then printf '%s\n' "${kept_lines[@]}"; fi
+      if [ "${#add_lines[@]}" -gt 0 ]; then printf '%s\n' "${add_lines[@]}"; fi
+    } > "$tmp_env"
+    chmod 600 "$tmp_env"
+    mv "$tmp_env" "$env_file"
+    echo "Configured secrets in $env_file (0600)."
+  else
+    chmod 600 "$env_file"
+    echo "$env_file already exists with required secrets, keeping existing file."
+  fi
+}
+
+ensure_env_secrets atlasclaw.env
 
 if [ ! -f workspace/atlasclaw.json ] || [ "${FORCE_REWRITE_CONFIG:-false}" = "true" ]; then
   if [ -n "$LLM_API_KEY" ] || [ "$LLM_PROVIDER" = "ollama" ] || [ "$LLM_PROVIDER" = "vllm" ]; then
@@ -106,7 +167,7 @@ $MODEL_JSON
       "default_admin_password": "$ADMIN_PASSWORD"
     },
     "jwt": {
-      "secret_key": "$JWT_SECRET_KEY",
+      "secret_key": "\${ATLASCLAW_JWT_SECRET}",
       "expires_minutes": 480
     }
   }

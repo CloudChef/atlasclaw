@@ -6,6 +6,8 @@ services:
     container_name: atlasclaw
     ports:
       - "8000:8000"
+    env_file:
+      - ./atlasclaw.env
     environment:
       - ATLASCLAW_CONFIG=/app/workspace/atlasclaw.json
     volumes:

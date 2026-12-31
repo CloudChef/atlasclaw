@@ -198,9 +198,13 @@ CMP_PASSWORD=your-cmp-password-md5-hash
 # --- SSO Mode: no CMP env vars needed (hardcode base_url in atlasclaw.json) ---
 
 # ============================================
-# Authentication Configuration
+# Authentication & Encryption Configuration
 # ============================================
-ATLASCLAW_JWT_SECRET=change-me-to-a-secure-secret-key
+# Generate with:
+#   ATLASCLAW_JWT_SECRET=$(openssl rand -hex 32)
+#   ATLASCLAW_ENCRYPTION_KEY=$(openssl rand -base64 32)
+ATLASCLAW_JWT_SECRET=
+ATLASCLAW_ENCRYPTION_KEY=
 ```
 
 ### Configuration Reference

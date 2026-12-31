@@ -122,6 +122,21 @@ jobs:
           username: ${{ secrets.ACR_USERNAME }}
           password: ${{ secrets.ACR_PASSWORD }}
 
+      - name: Validate required deployment secrets
+        env:
+          ATLASCLAW_JWT_SECRET: ${{ secrets.ATLASCLAW_JWT_SECRET }}
+          ATLASCLAW_ENCRYPTION_KEY: ${{ secrets.ATLASCLAW_ENCRYPTION_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${ATLASCLAW_JWT_SECRET//[[:space:]]/}" ]]; then
+            echo "ATLASCLAW_JWT_SECRET secret is required" >&2
+            exit 1
+          fi
+          if [[ -z "${ATLASCLAW_ENCRYPTION_KEY//[[:space:]]/}" ]]; then
+            echo "ATLASCLAW_ENCRYPTION_KEY secret is required" >&2
+            exit 1
+          fi
+
       - name: Prepare deployment directories
         run: |
           sudo mkdir -p /opt/atlasclaw/{workspace,data,extensions/{providers,skills,channels}}
@@ -186,10 +201,23 @@ jobs:
             echo "Failed to download providers zip, keep existing extension directories"
           fi
 
+      - name: Configure runtime secrets in atlasclaw.env
+        env:
+          ATLASCLAW_JWT_SECRET: ${{ secrets.ATLASCLAW_JWT_SECRET }}
+          ATLASCLAW_ENCRYPTION_KEY: ${{ secrets.ATLASCLAW_ENCRYPTION_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          TMP_ENV="$(mktemp /opt/atlasclaw/.atlasclaw.env.XXXXXX)"
+          trap 'rm -f "$TMP_ENV"' EXIT
+          printf 'ATLASCLAW_JWT_SECRET=%s\nATLASCLAW_ENCRYPTION_KEY=%s\n' \
+            "$ATLASCLAW_JWT_SECRET" "$ATLASCLAW_ENCRYPTION_KEY" > "$TMP_ENV"
+          chmod 600 "$TMP_ENV"
+          mv "$TMP_ENV" /opt/atlasclaw/atlasclaw.env
+
       - name: Initialize atlasclaw.json if missing
         env:
           ATLASCLAW_MODEL_API_KEY: ${{ secrets.ATLASCLAW_MODEL_API_KEY }}
-          ATLASCLAW_JWT_SECRET: ${{ secrets.ATLASCLAW_JWT_SECRET }}
         run: |
           set -euo pipefail
 
@@ -202,11 +230,6 @@ jobs:
           if [[ -z "${ATLASCLAW_MODEL_API_KEY:-}" ]]; then
             echo "ATLASCLAW_MODEL_API_KEY secret is required for deployment." >&2
             exit 1
-          fi
-
-          JWT_SECRET="${ATLASCLAW_JWT_SECRET:-atlasclaw-docker-secret-CHANGE-ME}"
-          if [[ -z "${ATLASCLAW_JWT_SECRET:-}" ]]; then
-            echo "ATLASCLAW_JWT_SECRET not set, using default placeholder; change it after first deploy." >&2
           fi
 
           cat > "$CONFIG_PATH" <<EOF
@@ -246,7 +269,7 @@ jobs:
                 "default_admin_password": "admin"
               },
               "jwt": {
-                "secret_key": "${JWT_SECRET}",
+                "secret_key": "\${ATLASCLAW_JWT_SECRET}",
                 "expires_minutes": 480
               }
             }

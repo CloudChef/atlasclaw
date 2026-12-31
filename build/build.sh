@@ -204,6 +204,17 @@ if [[ "$MODE" == "enterprise" ]]; then
     fi
 fi
 
+# Generate runtime secrets file if not exists
+if [ ! -f "$BUILD_DIR/atlasclaw.env" ]; then
+    (
+        umask 077
+        printf 'ATLASCLAW_JWT_SECRET=%s\nATLASCLAW_ENCRYPTION_KEY=%s\n' \
+            "$(openssl rand -hex 32)" "$(openssl rand -base64 32 | tr -d '\n')" > "$BUILD_DIR/atlasclaw.env"
+    )
+    chmod 600 "$BUILD_DIR/atlasclaw.env"
+    print_status "Generated atlasclaw.env with random JWT and encryption keys"
+fi
+
 # Generate atlasclaw.json if not exists
 if [ ! -f "$BUILD_DIR/config/atlasclaw.json" ]; then
     if [[ "$MODE" == "enterprise" ]]; then
@@ -277,7 +288,7 @@ if [ ! -f "$BUILD_DIR/config/atlasclaw.json" ]; then
       "header_name": "AtlasClaw-Authenticate",
       "cookie_name": "AtlasClaw-Authenticate",
       "issuer": "atlasclaw",
-      "secret_key": "atlasclaw-docker-secret-CHANGE-ME",
+      "secret_key": "\${ATLASCLAW_JWT_SECRET}",
       "expires_minutes": 480
     }
   },

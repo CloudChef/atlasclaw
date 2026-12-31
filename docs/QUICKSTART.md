@@ -78,10 +78,15 @@ By default, `install.sh`:
      https://raw.githubusercontent.com/CloudChef/atlasclaw/main/build/docker-compose.enterprise.yml
    ```
 
-3. **Create `/opt/atlasclaw/workspace/atlasclaw.json` (no LLM required at startup)**:
+3. **Create `/opt/atlasclaw/atlasclaw.env` and `/opt/atlasclaw/workspace/atlasclaw.json` (no LLM required at startup)**:
 
    ```bash
-   JWT_SECRET="$(openssl rand -hex 32)"
+   sudo tee /opt/atlasclaw/atlasclaw.env >/dev/null <<EOF
+   ATLASCLAW_JWT_SECRET=$(openssl rand -hex 32)
+   ATLASCLAW_ENCRYPTION_KEY=$(openssl rand -base64 32 | tr -d '\n')
+   EOF
+   sudo chmod 600 /opt/atlasclaw/atlasclaw.env
+
    sudo tee /opt/atlasclaw/workspace/atlasclaw.json >/dev/null <<EOF
    {
      "workspace": {
@@ -113,7 +118,7 @@ By default, `install.sh`:
          "default_admin_password": "ChangeMe_StrongPass1!"
        },
        "jwt": {
-         "secret_key": "${JWT_SECRET}",
+         "secret_key": "\${ATLASCLAW_JWT_SECRET}",
          "expires_minutes": 480
        }
      }
@@ -168,11 +173,12 @@ By default, `install.sh`:
 
 3. **Create `/opt/atlasclaw/.env` and `/opt/atlasclaw/atlasclaw.json`**:
 
-   `/opt/atlasclaw/.env` (`chmod 600`):
+   `/opt/atlasclaw/.env` (`chmod 600`, generate secrets with `openssl rand -hex 32` and `openssl rand -base64 32`):
    ```ini
    ATLASCLAW_MYSQL_PASSWORD=YourStrongMysqlPassword!
    ATLASCLAW_ADMIN_PASSWORD=ChangeMe_StrongPass1!
-   ATLASCLAW_JWT_SECRET=replace-with-64-char-random-hex-secret
+   ATLASCLAW_JWT_SECRET=
+   ATLASCLAW_ENCRYPTION_KEY=
    ```
 
    `/opt/atlasclaw/atlasclaw.json` (`chmod 600`) — **MySQL example** (for SQLite, replace `"database"` with `{"type": "sqlite", "sqlite": {"path": "/opt/atlasclaw/data/atlasclaw.db"}}`):

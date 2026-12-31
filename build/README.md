@@ -136,7 +136,17 @@ AtlasClaw supports **tokenless startup** — you do **not** have to bind an LLM 
 | OpenAI | gpt-4o | https://api.openai.com/v1 | openai |
 | Moonshot (Kimi) | kimi-k2.5 | https://api.moonshot.cn/v1 | openai |
 
-### 4b. Create Configuration
+### 4b. Create Runtime Secrets and Configuration
+
+First generate `/opt/atlasclaw/atlasclaw.env` with strong random JWT and encryption keys (required at startup):
+
+```bash
+cat > /opt/atlasclaw/atlasclaw.env <<EOF
+ATLASCLAW_JWT_SECRET=$(openssl rand -hex 32)
+ATLASCLAW_ENCRYPTION_KEY=$(openssl rand -base64 32 | tr -d '\n')
+EOF
+chmod 600 /opt/atlasclaw/atlasclaw.env
+```
 
 Create `/opt/atlasclaw/workspace/atlasclaw.json` (tokenless startup example):
 
@@ -167,7 +177,7 @@ Create `/opt/atlasclaw/workspace/atlasclaw.json` (tokenless startup example):
       "default_admin_password": "admin"
     },
     "jwt": {
-      "secret_key": "atlasclaw-docker-secret-CHANGE-ME",
+      "secret_key": "${ATLASCLAW_JWT_SECRET}",
       "expires_minutes": 480
     }
   }
@@ -308,6 +318,11 @@ docker compose down
 
 ```bash
 docker compose pull
+# Upgrading from a release with built-in default keys:
+# 1) update docker-compose.yml so it includes `env_file: [./atlasclaw.env]`,
+# 2) create /opt/atlasclaw/atlasclaw.env (see 4b) and set auth.jwt.secret_key to "${ATLASCLAW_JWT_SECRET}",
+# 3) re-encrypt stored secrets before starting:
+docker compose run --rm atlasclaw python -m app.atlasclaw.db.reencrypt_secrets --apply
 docker compose up -d
 ```
 
@@ -353,7 +368,7 @@ tar -czf atlasclaw-backup-$(date +%Y%m%d).tar.gz /opt/atlasclaw/data /opt/atlasc
       "default_admin_password": "admin"
     },
     "jwt": {
-      "secret_key": "atlasclaw-docker-secret-CHANGE-ME",
+      "secret_key": "${ATLASCLAW_JWT_SECRET}",
       "expires_minutes": 480
     }
   }

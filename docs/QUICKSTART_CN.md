@@ -78,10 +78,15 @@ curl -fsSL https://raw.githubusercontent.com/CloudChef/atlasclaw/main/build/inst
      https://raw.githubusercontent.com/CloudChef/atlasclaw/main/build/docker-compose.enterprise.yml
    ```
 
-3. **创建 `/opt/atlasclaw/workspace/atlasclaw.json`（无需配置 LLM）**：
+3. **创建 `/opt/atlasclaw/atlasclaw.env` 与 `/opt/atlasclaw/workspace/atlasclaw.json`（无需配置 LLM）**：
 
    ```bash
-   JWT_SECRET="$(openssl rand -hex 32)"
+   sudo tee /opt/atlasclaw/atlasclaw.env >/dev/null <<EOF
+   ATLASCLAW_JWT_SECRET=$(openssl rand -hex 32)
+   ATLASCLAW_ENCRYPTION_KEY=$(openssl rand -base64 32 | tr -d '\n')
+   EOF
+   sudo chmod 600 /opt/atlasclaw/atlasclaw.env
+
    sudo tee /opt/atlasclaw/workspace/atlasclaw.json >/dev/null <<EOF
    {
      "workspace": {
@@ -113,7 +118,7 @@ curl -fsSL https://raw.githubusercontent.com/CloudChef/atlasclaw/main/build/inst
          "default_admin_password": "ChangeMe_StrongPass1!"
        },
        "jwt": {
-         "secret_key": "${JWT_SECRET}",
+         "secret_key": "\${ATLASCLAW_JWT_SECRET}",
          "expires_minutes": 480
        }
      }
@@ -168,11 +173,12 @@ curl -fsSL https://raw.githubusercontent.com/CloudChef/atlasclaw/main/build/inst
 
 3. **创建 `/opt/atlasclaw/.env` 与 `/opt/atlasclaw/atlasclaw.json`**：
 
-   `/opt/atlasclaw/.env`（权限 `600`）：
+   `/opt/atlasclaw/.env`（权限 `600`，密钥可用 `openssl rand -hex 32` 与 `openssl rand -base64 32` 生成）：
    ```ini
    ATLASCLAW_MYSQL_PASSWORD=YourStrongMysqlPassword!
    ATLASCLAW_ADMIN_PASSWORD=ChangeMe_StrongPass1!
-   ATLASCLAW_JWT_SECRET=replace-with-64-char-random-hex-secret
+   ATLASCLAW_JWT_SECRET=
+   ATLASCLAW_ENCRYPTION_KEY=
    ```
 
    `/opt/atlasclaw/atlasclaw.json`（权限 `600`）—— **MySQL 配置示例**（若使用 SQLite，只需将 `"database"` 替换为 `{"type": "sqlite", "sqlite": {"path": "/opt/atlasclaw/data/atlasclaw.db"}}`）：

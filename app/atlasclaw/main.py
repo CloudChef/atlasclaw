@@ -63,6 +63,7 @@ from app.atlasclaw.agent.context_pruning import (
     HardClearConfig as AgentContextPruningHardClearConfig,
 )
 from app.atlasclaw.core.config import get_config, get_config_path
+from app.atlasclaw.core.encryption import get_encryption_service
 from app.atlasclaw.core.provider_registry import ServiceProviderRegistry
 from app.atlasclaw.core.embed.integration_registry import EmbedIntegrationRegistry
 from app.atlasclaw.core.embed.snapshot_store import EmbedContextSnapshotStore
@@ -273,7 +274,8 @@ async def lifespan(app: FastAPI):
     # Get workspace path from config
     workspace_path = config.workspace.path
 
-    
+    # Fail closed before touching the database when ATLASCLAW_ENCRYPTION_KEY is missing or invalid.
+    get_encryption_service()
     ha_runtime_settings = HaRuntimeSettings.from_environment(_HA_PROCESS_ENVIRONMENT)
 
     # HA validates deployment-owned shared storage without writing it.

@@ -14,7 +14,6 @@ from typing import Any
 from pydantic import BaseModel
 
 _ENV_RE = re.compile(r'\$\{([^}]+)\}')
-DEFAULT_JWT_SECRET = "atlasclaw-dev-secret"
 DEFAULT_HOST_COOKIE_AUTH_NAME = "CloudChef-Authenticate"
 
 
@@ -126,17 +125,14 @@ class JWTAuthConfig(BaseModel):
     header_name: str = "AtlasClaw-Authenticate"
     cookie_name: str = "AtlasClaw-Authenticate"
     issuer: str = "atlasclaw"
-    secret_key: str = DEFAULT_JWT_SECRET
+    secret_key: str = ""
     expires_minutes: int = 480
 
     def _resolve_secret_key(self) -> str:
         expanded_secret = expand_env(self.secret_key).strip()
         if expanded_secret and not _ENV_RE.fullmatch(expanded_secret):
             return expanded_secret
-        env_secret = os.environ.get("ATLASCLAW_JWT_SECRET", "").strip()
-        if env_secret:
-            return env_secret
-        return DEFAULT_JWT_SECRET
+        return os.environ.get("ATLASCLAW_JWT_SECRET", "").strip()
 
     def expanded(self) -> "JWTAuthConfig":
         return JWTAuthConfig(
@@ -174,6 +170,10 @@ class AuthConfig(BaseModel):
         Called at startup time.
         """
         p = self.provider.lower()
+        if p != "none" and not self.jwt.expanded().secret_key:
+            raise ValueError(
+                "auth.jwt.secret_key (or ATLASCLAW_JWT_SECRET) is required when auth is enabled"
+            )
         if p == "oidc":
             oidc = self.oidc.expanded()
             if not oidc.issuer:

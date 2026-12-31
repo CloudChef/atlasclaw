@@ -139,14 +139,20 @@ AtlasClaw supports **tokenless startup** — you do **not** have to bind an LLM 
 | OpenAI | gpt-4o | https://api.openai.com/v1 | openai |
 | Moonshot (Kimi) | kimi-k2.5 | https://api.moonshot.cn/v1 | openai |
 
-### 5. Create MySQL Secrets
+### 5. Create MySQL and Runtime Secrets
 
-Create password files:
+Create MySQL password files and `/opt/atlasclaw/atlasclaw.env` (required at startup):
 
 ```bash
 echo "your-mysql-root-password" > /opt/atlasclaw/secrets/mysql_root_password.txt
 echo "your-mysql-password" > /opt/atlasclaw/secrets/mysql_password.txt
 chmod 600 /opt/atlasclaw/secrets/*.txt
+
+cat > /opt/atlasclaw/atlasclaw.env <<EOF
+ATLASCLAW_JWT_SECRET=$(openssl rand -hex 32)
+ATLASCLAW_ENCRYPTION_KEY=$(openssl rand -base64 32 | tr -d '\n')
+EOF
+chmod 600 /opt/atlasclaw/atlasclaw.env
 ```
 
 ### 6. Create Configuration
@@ -179,6 +185,10 @@ Create `/opt/atlasclaw/workspace/atlasclaw.json`:
   },
   "auth": {
     "provider": "oidc",
+    "jwt": {
+      "secret_key": "${ATLASCLAW_JWT_SECRET}",
+      "expires_minutes": 480
+    },
     "oidc": {
       "issuer": "https://auth.your-company.com",
       "client_id": "atlasclaw-client",
@@ -232,6 +242,8 @@ docker compose up -d
 
 ```bash
 docker compose exec atlasclaw alembic upgrade head
+# If upgrading from a release that used the legacy default encryption key:
+docker compose run --rm atlasclaw python -m app.atlasclaw.db.reencrypt_secrets --apply
 ```
 
 ### 9. Verify Deployment
@@ -416,6 +428,10 @@ tar -czf atlasclaw-backup-$(date +%Y%m%d).tar.gz /opt/atlasclaw/data /opt/atlasc
 {
   "auth": {
     "provider": "oidc",
+    "jwt": {
+      "secret_key": "${ATLASCLAW_JWT_SECRET}",
+      "expires_minutes": 480
+    },
     "oidc": {
       "issuer": "https://auth.company.com",
       "client_id": "your-client-id",
