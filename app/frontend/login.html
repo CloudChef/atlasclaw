@@ -164,19 +164,13 @@
     function normalizeRedirectTarget(target) {
       const value = String(target || '').trim()
       const basePath = String(window.__atlasclawBasePath || '').replace(/\/$/, '')
-      if (!value) {
-        return fallbackRedirect
-      }
-      if (value.startsWith('http://') || value.startsWith('https://') || value.startsWith('//')) {
+      if (!value || !value.startsWith('/') || value.startsWith('//') || /[\\\u0000-\u001f\u007f]/.test(value)) {
         return fallbackRedirect
       }
       if (!basePath || value === basePath || value.startsWith(`${basePath}/`)) {
         return value
       }
-      if (value.startsWith('/')) {
-        return window.__atlasclawBuildUrl(value)
-      }
-      return window.__atlasclawBuildUrl(`/${value}`)
+      return window.__atlasclawBuildUrl(value)
     }
   </script>
 </body>

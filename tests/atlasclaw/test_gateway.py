@@ -7,6 +7,7 @@ import json
 
 import pytest
 
+from app.atlasclaw.auth.models import AuthenticationError
 from app.atlasclaw.api.gateway import (
     ConnectFrame,
     ConnectionInfo,
@@ -148,6 +149,17 @@ class TestGateway:
         conn = await gw.get_connection("conn-1")
         assert conn.state == ConnectionState.AUTHENTICATED
         assert conn.user_id == "u1"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("auth_token", [None, "bad-token"])
+    async def test_connect_with_auth_rejects_missing_or_invalid_token(self, auth_token):
+        """A configured auth_handler rejects connections without a valid token."""
+        gw = Gateway(auth_handler=lambda token: {"user_id": "u1"} if token == "valid-token" else None)
+
+        with pytest.raises(AuthenticationError):
+            await gw.connect("conn-1", ConnectFrame(device_id="dev-1", auth_token=auth_token))
+
+        assert await gw.get_connection("conn-1") is None
 
     @pytest.mark.asyncio
     async def test_disconnect(self):

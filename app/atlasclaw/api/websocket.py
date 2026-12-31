@@ -167,8 +167,9 @@ handle WebSocket connection
                 
             # 
             user_info = None
-            if self._auth_handler and connect_data.get("auth_token"):
-                user_info = await self._auth_handler(connect_data["auth_token"])
+            if self._auth_handler:
+                auth_token = connect_data.get("auth_token")
+                user_info = await self._auth_handler(auth_token) if auth_token else None
                 if not user_info:
                     await websocket.close(code=4002, reason="Authentication failed")
                     return

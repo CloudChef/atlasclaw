@@ -21,6 +21,8 @@ from ..core.config import get_config
 from ..core.deps import SkillDeps
 from ..core.security_guard import ensure_user_work_dir
 from ..core.trace import enrich_trace_metadata
+from ..db import get_db_manager
+from ..db.orm.user_provider_config import UserProviderConfigService
 from ..core.user_provider_bindings import (
     ResolvedProviderInstanceRegistry,
     build_resolved_provider_instances,
@@ -510,6 +512,7 @@ def build_scoped_deps(
     use_user_provider_bindings: bool = True,
     provider_admission: Any = None,
     selected_capability: Optional[dict[str, Any]] = None,
+    db_provider_settings: Optional[dict[str, dict[str, dict[str, Any]]]] = None,
 ) -> SkillDeps:
     """Build request-scoped dependencies for one authenticated agent run.
 
@@ -521,6 +524,8 @@ def build_scoped_deps(
         request_cookies: Request cookies forwarded to provider resolution.
         provider_config: Optional request-specific provider configuration.
         extra: Additional validated runtime context.
+        db_provider_settings: Encrypted per-user provider settings loaded from the
+            database; they override same-instance entries in user_setting.json.
 
     Returns:
         A fully resolved dependency container for the agent and its tools.
@@ -627,6 +632,7 @@ def build_scoped_deps(
         workspace_path=str(scoped_session_mgr.workspace_path),
         runtime_context=runtime_context,
         provider_templates=visible_provider_instances,
+        db_providers=db_provider_settings,
     ) if use_user_provider_bindings else {}
     for provider_type, instances in user_provider_instances.items():
         provider_bucket = resolved_provider_instances.setdefault(provider_type, {})
@@ -846,3 +852,14 @@ def build_scoped_deps(
         cookies=request_cookies or {},
         extra=deps_extra,
     )
+
+
+async def load_db_provider_settings(
+    authorization_context: Any,
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """Load the authenticated owner's encrypted provider settings from the database."""
+    db_user = getattr(authorization_context, "db_user", None)
+    if db_user is None:
+        return {}
+    async with get_db_manager().get_session() as session:
+        return await UserProviderConfigService.list_for_user(session, db_user.id)

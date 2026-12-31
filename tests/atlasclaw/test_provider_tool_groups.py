@@ -532,7 +532,7 @@ def test_build_scoped_deps_merges_user_provider_instances_over_template_config(t
 
     monkeypatch.setattr(
         "app.atlasclaw.api.deps_context.build_user_provider_instances",
-        lambda user_id, workspace_path=None, runtime_context=None, provider_templates=None: {
+        lambda user_id, **_kwargs: {
             "github": {
                 "default": {
                     "provider_type": "github",

@@ -403,7 +403,11 @@ class ChannelManager:
                 message=message,
             )
             
-            from app.atlasclaw.api.deps_context import build_scoped_deps, get_api_context
+            from app.atlasclaw.api.deps_context import (
+                build_scoped_deps,
+                get_api_context,
+                load_db_provider_settings,
+            )
 
             session_key = self._build_channel_session_key(
                 owner_user_id=user_info.user_id,
@@ -422,6 +426,7 @@ class ChannelManager:
                     "external_chat_id": message.chat_id,
                     "external_chat_type": self._resolve_chat_type(message).value,
                 },
+                db_provider_settings=await load_db_provider_settings(authz),
             )
             deps.peer_id = self._resolve_peer_id(message)
             deps.channel = channel_type

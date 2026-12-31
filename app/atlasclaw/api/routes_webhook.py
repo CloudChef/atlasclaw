@@ -13,7 +13,7 @@ from ..auth.guards import AuthorizationContext, ensure_provider_instance_access,
 from ..auth.models import UserInfo
 from ..session.context import ChatType as SessionChatType
 from ..session.context import SessionKey, SessionScope
-from .deps_context import APIContext, build_scoped_deps, get_api_context
+from .deps_context import APIContext, build_scoped_deps, get_api_context, load_db_provider_settings
 from .services.run_service import build_provider_config
 from .schemas import WebhookDispatchRequest, WebhookDispatchResponse
 from .webhook_dispatch import (
@@ -125,6 +125,7 @@ async def execute_webhook_dispatch(
         extra=extra,
         authorization_context=authz,
         use_user_provider_bindings=robot_profile_selection is None,
+        db_provider_settings=await load_db_provider_settings(authz),
     )
 
     if authz and robot_profile_selection is None:

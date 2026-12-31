@@ -82,6 +82,22 @@ class TestWebSocketAuth:
         ws_mock.close.assert_called_once_with(code=4002, reason="Authentication failed")
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("auth_token", [None, ""])
+    async def test_missing_auth_token_closes_with_4002(self, auth_token):
+        """A configured auth_handler requires a token instead of trusting client user_id."""
+        auth_handler = AsyncMock(return_value=_make_user_info())
+        manager = WebSocketManager(auth_handler=auth_handler)
+        ws_mock = AsyncMock()
+        ws_mock.receive_json = AsyncMock(return_value={
+            "type": "connect", "user_id": "spoofed-admin", "auth_token": auth_token,
+        })
+
+        await manager.handle_connection(ws_mock)
+
+        ws_mock.close.assert_called_once_with(code=4002, reason="Authentication failed")
+        auth_handler.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_no_auth_handler_allows_connection(self):
         """Without auth_handler, connect frame succeeds without user_info."""
         manager = WebSocketManager()  # No auth_handler

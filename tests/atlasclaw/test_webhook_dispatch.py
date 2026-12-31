@@ -33,7 +33,7 @@ from app.atlasclaw.api.service_provider_schemas import (
     clear_provider_schema_definitions,
     register_provider_schema_definition,
 )
-from app.atlasclaw.api.webhook_dispatch import WebhookDispatchManager
+from app.atlasclaw.api.webhook_dispatch import WebhookDispatchManager, _resolve_webhook_system_secret
 from app.atlasclaw.core.config_schema import (
     WebhookConfig,
     WebhookSystemConfig,
@@ -333,7 +333,7 @@ class TestWebhookDispatchManager:
         else:
             raise AssertionError("validate_startup should fail when sk_env is blank")
 
-    def test_validate_startup_uses_sk_env_as_literal_when_env_missing(
+    def test_validate_startup_rejects_unset_uppercase_env_var_name(
         self,
         tmp_path,
         monkeypatch,
@@ -369,9 +369,28 @@ class TestWebhookDispatchManager:
         try:
             manager.validate_startup()
         except RuntimeError as exc:
-            raise AssertionError("validate_startup should accept literal sk_env secret") from exc
-        assert manager.authenticate("SECRET") is not None
+            assert "Missing webhook secret" in str(exc)
+        else:
+            raise AssertionError("validate_startup should fail when env var name is unset")
+        assert manager.authenticate("SECRET") is None
 
+
+@pytest.mark.parametrize(
+    ("sk_env", "env_value", "expected"),
+    [
+        ("SECRET", None, ""),
+        ("SECRET", "secret-1", "secret-1"),
+        ("sk-direct-secret", None, "sk-direct-secret"),
+        ("${ATLASCLAW_WEBHOOK_SK_SMARTCMP_PREAPPROVAL}", None, ""),
+        ("SECRET", "sk-for-smartcmp-preapproval-token", ""),
+    ],
+)
+def test_resolve_webhook_system_secret_fails_closed(monkeypatch, sk_env, env_value, expected):
+    monkeypatch.delenv("SECRET", raising=False)
+    if env_value is not None:
+        monkeypatch.setenv("SECRET", env_value)
+    system = WebhookSystemConfig(system_id="s", sk_env=sk_env, allowed_skills=[])
+    assert _resolve_webhook_system_secret(system) == expected
 
 class TestWebhookDispatchAPI:
     def _smartcmp_robot_provider_instances(self) -> dict:

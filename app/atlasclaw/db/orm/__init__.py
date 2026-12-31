@@ -11,6 +11,7 @@ from app.atlasclaw.db.orm.channel_config import ChannelConfigService
 from app.atlasclaw.db.orm.channel_provisioning import ChannelProvisioningSessionService
 from app.atlasclaw.db.orm.role import RoleService
 from app.atlasclaw.db.orm.service_provider_config import ServiceProviderConfigService
+from app.atlasclaw.db.orm.user_provider_config import UserProviderConfigService
 
 
 __all__ = [
@@ -22,4 +23,5 @@ __all__ = [
     "ChannelProvisioningSessionService",
     "RoleService",
     "ServiceProviderConfigService",
+    "UserProviderConfigService",
 ]

@@ -14,7 +14,11 @@ from types import SimpleNamespace
 from typing import Any
 
 from app.atlasclaw.api.agent_capabilities import build_agent_capabilities
-from app.atlasclaw.api.deps_context import APIContext, build_scoped_deps
+from app.atlasclaw.api.deps_context import (
+    APIContext,
+    build_scoped_deps,
+    load_db_provider_settings,
+)
 from app.atlasclaw.auth.guards import (
     AuthorizationContext,
     has_provider_instance_access,
@@ -341,6 +345,7 @@ class EmbedContextService:
             synthetic_session,
             request_cookies=request_cookies,
             authorization_context=authz,
+            db_provider_settings=await load_db_provider_settings(authz),
         )
         provider_instances = deps.extra.get("provider_instances", {})
         provider_bucket = provider_instances.get(integration.config.provider_type, {})

@@ -132,15 +132,13 @@ class DingTalkSSOProvider(BaseSSOProvider):
                     headers={"Content-Type": "application/json"},
                 )
                 logger.debug(
-                    "[DingTalk TokenExchange] status=%s body=%s",
+                    "[DingTalk TokenExchange] status=%s",
                     resp.status_code,
-                    resp.text[:500] if resp.text else "",
                 )
                 resp.raise_for_status()
                 return resp.json()
         except httpx.HTTPStatusError as exc:
-            error_text = exc.response.text if exc.response else str(exc)
-            logger.error(f"DingTalk token exchange failed: {error_text}")
+            logger.error("DingTalk token exchange failed: status=%s", exc.response.status_code)
             raise AuthenticationError(f"Token exchange failed: {exc.response.status_code}")
         except Exception as exc:
             logger.error(f"DingTalk token exchange error: {exc}")
@@ -170,9 +168,8 @@ class DingTalkSSOProvider(BaseSSOProvider):
                     headers={"x-acs-dingtalk-access-token": access_token},
                 )
                 logger.debug(
-                    "[DingTalk UserInfo] status=%s body=%s",
+                    "[DingTalk UserInfo] status=%s",
                     resp.status_code,
-                    resp.text[:500] if resp.text else "",
                 )
                 resp.raise_for_status()
                 return resp.json()

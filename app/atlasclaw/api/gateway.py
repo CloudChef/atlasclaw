@@ -15,6 +15,8 @@ from typing import Any, Callable, Optional, Protocol, TYPE_CHECKING
 
 from pydantic import BaseModel, Field
 
+from ..auth.models import AuthenticationError
+
 if TYPE_CHECKING:
     from ..auth.models import UserInfo
 
@@ -236,17 +238,20 @@ handleconnection
         )
         
         # 
-        if frame.auth_token and self._auth_handler:
-            if asyncio.iscoroutinefunction(self._auth_handler):
-                auth_user_info = await self._auth_handler(frame.auth_token)
-            else:
-                auth_user_info = self._auth_handler(frame.auth_token)
-            if auth_user_info:
-                conn.user_info = auth_user_info
-                conn.user_id = getattr(auth_user_info, "user_id", "") or auth_user_info.get("user_id", "") if isinstance(auth_user_info, dict) else getattr(auth_user_info, "user_id", "")
-                conn.tenant_id = getattr(auth_user_info, "tenant_id", "") or auth_user_info.get("tenant_id", "") if isinstance(auth_user_info, dict) else getattr(auth_user_info, "tenant_id", "")
-                conn.state = ConnectionState.AUTHENTICATED
-                conn.authenticated_at = datetime.now(timezone.utc)
+        if self._auth_handler:
+            auth_user_info = None
+            if frame.auth_token:
+                if asyncio.iscoroutinefunction(self._auth_handler):
+                    auth_user_info = await self._auth_handler(frame.auth_token)
+                else:
+                    auth_user_info = self._auth_handler(frame.auth_token)
+            if not auth_user_info:
+                raise AuthenticationError("Authentication failed")
+            conn.user_info = auth_user_info
+            conn.user_id = getattr(auth_user_info, "user_id", "") or auth_user_info.get("user_id", "") if isinstance(auth_user_info, dict) else getattr(auth_user_info, "user_id", "")
+            conn.tenant_id = getattr(auth_user_info, "tenant_id", "") or auth_user_info.get("tenant_id", "") if isinstance(auth_user_info, dict) else getattr(auth_user_info, "tenant_id", "")
+            conn.state = ConnectionState.AUTHENTICATED
+            conn.authenticated_at = datetime.now(timezone.utc)
         
         async with self._lock:
             self._connections[connection_id] = conn

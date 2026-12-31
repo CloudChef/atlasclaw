@@ -73,14 +73,13 @@ class OIDCSSOProvider(BaseSSOProvider):
                     auth=auth,
                 )
                 logger.debug(
-                    "[TokenExchange] status=%s body=%s",
+                    "[TokenExchange] status=%s",
                     resp.status_code,
-                    resp.text[:500],
                 )
                 resp.raise_for_status()
                 return resp.json()
         except httpx.HTTPStatusError as exc:
-            logger.error(f"Token exchange failed: {exc.response.text}")
+            logger.error("Token exchange failed: status=%s", exc.response.status_code)
             raise AuthenticationError(f"Token exchange failed: {exc.response.status_code}")
         except Exception as exc:
             logger.error(f"Token exchange error: {exc}")

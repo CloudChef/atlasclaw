@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from app.atlasclaw.api.service_provider_schemas import (
@@ -311,6 +313,30 @@ def test_build_user_provider_instances_does_not_map_legacy_default_when_multiple
     )
 
     assert resolved == {}
+
+
+def test_build_user_provider_instances_overlays_db_providers_on_file(tmp_path) -> None:
+    def entry(token: str) -> dict:
+        return {"configured": True, "config": {"auth_type": ["user_token"], "user_token": token}}
+
+    user_dir = tmp_path / "users" / "admin"
+    user_dir.mkdir(parents=True)
+    (user_dir / "user_setting.json").write_text(
+        json.dumps({"providers": {"smartcmp": {"cmp": entry("file-token"), "backup": entry("backup-token")}}}),
+        encoding="utf-8",
+    )
+    template = {"base_url": "https://cmp.example.com", "auth_type": ["user_token"]}
+
+    resolved = build_user_provider_instances(
+        "admin",
+        workspace_path=str(tmp_path),
+        provider_templates={"smartcmp": {"cmp": template, "backup": template}},
+        db_providers={"smartcmp": {"cmp": entry("db-token")}},
+    )
+
+    assert resolved["smartcmp"]["cmp"]["user_token"] == "db-token"
+    assert resolved["smartcmp"]["backup"]["user_token"] == "backup-token"
+
 
 def test_resolve_extension_only_provider_without_auth_modes() -> None:
     """Extension-only providers keep their implicit instance without auth modes."""
