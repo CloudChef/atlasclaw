@@ -21,9 +21,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Sequence
 
+from dotenv import load_dotenv
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.atlasclaw.core.config import ConfigManager
 from app.atlasclaw.core.encryption import EncryptionError, EncryptionService, FORMAT_PREFIX
 from app.atlasclaw.db.database import DatabaseConfig, init_database
 from app.atlasclaw.db.models import (
@@ -36,7 +38,7 @@ from app.atlasclaw.db.models import (
 # Former built-in default key, used only to decrypt data written before the fix.
 LEGACY_DEFAULT_ENCRYPTION_KEY = "YXRsYXNjbGF3LWRlZmF1bHQtMzJieXRlLWtleSEhISE="
 
-_ENV_VAR_RE = re.compile(r"^\$\{([^}]+)\}$")
+_ENV_VAR_RE = re.compile(r"\$\{([^}]+)\}")
 
 # (table, model, column, is_json)
 _TARGETS = (
@@ -90,7 +92,7 @@ def find_encrypted_config_paths(config_file: Path) -> list[str]:
         elif isinstance(node, str) and node.startswith("enc:") and FORMAT_PREFIX in node:
             matches.append(prefix)
 
-    _walk(json.loads(config_file.read_text(encoding="utf-8")), "")
+    _walk(json.loads(config_file.read_text(encoding="utf-8-sig")), "")
     return matches
 
 
@@ -136,8 +138,7 @@ async def reencrypt_database_secrets(
 
 def _expand_env_value(obj: Any) -> Any:
     if isinstance(obj, str):
-        match = _ENV_VAR_RE.match(obj)
-        return os.environ.get(match.group(1), "") if match else obj
+        return _ENV_VAR_RE.sub(lambda m: os.environ.get(m.group(1), ""), obj)
     if isinstance(obj, dict):
         return {k: _expand_env_value(v) for k, v in obj.items()}
     if isinstance(obj, list):
@@ -145,10 +146,30 @@ def _expand_env_value(obj: Any) -> Any:
     return obj
 
 
+def _resolve_config_file(config_path: str | None) -> Path:
+    explicit = config_path or os.environ.get("ATLASCLAW_CONFIG")
+    if explicit:
+        return Path(explicit).expanduser().resolve()
+    for candidate in ConfigManager.DEFAULT_CONFIG_PATHS:
+        if not candidate:
+            continue
+        path = Path(candidate).expanduser()
+        if path.is_file():
+            return path.resolve()
+    return Path("atlasclaw.json").expanduser().resolve()
+
+
+def _load_sidecar_dotenv(cfg_file: Path) -> None:
+    dotenv_path = cfg_file.parent / ".env"
+    if dotenv_path.is_file():
+        load_dotenv(dotenv_path=dotenv_path, override=False)
+
+
 def _load_database_config(config_path: str | None) -> tuple[DatabaseConfig, Path]:
     """Read the `database` section directly so a broken config never falls back to defaults."""
-    cfg_file = Path(config_path or os.environ.get("ATLASCLAW_CONFIG") or "atlasclaw.json").expanduser().resolve()
-    raw_db = json.loads(cfg_file.read_text(encoding="utf-8")).get("database")
+    cfg_file = _resolve_config_file(config_path)
+    _load_sidecar_dotenv(cfg_file)
+    raw_db = json.loads(cfg_file.read_text(encoding="utf-8-sig")).get("database")
     if not isinstance(raw_db, dict):
         raise RuntimeError(f"No database section configured in {cfg_file}")
 
@@ -163,8 +184,10 @@ def _load_database_config(config_path: str | None) -> tuple[DatabaseConfig, Path
 
 
 async def _run_cli(args: argparse.Namespace) -> int:
+    cfg_file = _resolve_config_file(args.config)
+    _load_sidecar_dotenv(cfg_file)
     new_service = EncryptionService()
-    db_config, cfg_file = _load_database_config(args.config)
+    db_config, cfg_file = _load_database_config(str(cfg_file))
 
     db_manager = await init_database(db_config)
     try:
