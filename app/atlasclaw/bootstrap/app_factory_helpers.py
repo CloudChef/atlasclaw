@@ -201,7 +201,8 @@ def register_core_routers(
 
 
 def setup_auth_middleware_from_config(app: FastAPI) -> None:
-    """Install auth middleware from active config with graceful fallback."""
+    """Install auth middleware from active config; fail closed when auth is configured."""
+    auth = None
     try:
         from app.atlasclaw.auth.config import AuthConfig
         from app.atlasclaw.auth.middleware import setup_auth_middleware
@@ -221,6 +222,8 @@ def setup_auth_middleware_from_config(app: FastAPI) -> None:
         if auth is not None and isinstance(auth, AuthConfig):
             app.state.config.auth = auth
     except Exception as exc:
+        if auth is not None:
+            raise
         import logging
 
         logging.getLogger(__name__).warning(f"Config setup warning: {exc}")

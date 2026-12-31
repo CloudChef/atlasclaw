@@ -29,14 +29,8 @@ FORMAT_PREFIX = f"{FORMAT_VERSION}:"
 ENVELOPE_VERSION = "v2"
 ENVELOPE_PREFIX = f"{ENVELOPE_VERSION}:"
 
-# Hardcoded default encryption key (32 bytes, base64 encoded)
-# This is the default key used for encryption/decryption.
-# Override via ATLASCLAW_ENCRYPTION_KEY environment variable if needed.
-# Generated: base64.b64encode(b"atlasclaw-default-32byte-key!!!!")
-DEFAULT_ENCRYPTION_KEY = "YXRsYXNjbGF3LWRlZmF1bHQtMzJieXRlLWtleSEhISE="
-
 # Key rotation support - environment variable pattern for multiple keys
-# ATLASCLAW_ENCRYPTION_KEY - overrides default key
+# ATLASCLAW_ENCRYPTION_KEY - primary key (required, base64-encoded 32 bytes)
 # ATLASCLAW_ENCRYPTION_KEY_20240325 - additional key with ID
 # Format: ATLASCLAW_ENCRYPTION_KEY_<KEY_ID>
 
@@ -60,12 +54,9 @@ class EncryptionService:
     """AES-256-GCM encryption service with key rotation support.
     
     Usage:
-        service = EncryptionService()  # Uses hardcoded default key
+        service = EncryptionService()  # Requires ATLASCLAW_ENCRYPTION_KEY
         encrypted = service.encrypt("sensitive data")
         decrypted = service.decrypt(encrypted)
-    
-    The service uses a hardcoded default encryption key (DEFAULT_ENCRYPTION_KEY).
-    To use a custom key, set the ATLASCLAW_ENCRYPTION_KEY environment variable.
     
     Key Rotation:
         - Set ATLASCLAW_ENCRYPTION_KEY to the new key
@@ -105,24 +96,18 @@ class EncryptionService:
     def _load_keys_from_env(self) -> None:
         """Load encryption keys.
         
-        Uses hardcoded DEFAULT_ENCRYPTION_KEY as the default.
-        Can be overridden via ATLASCLAW_ENCRYPTION_KEY environment variable.
+        Requires ATLASCLAW_ENCRYPTION_KEY (base64-encoded 32-byte key).
         Additional keys can be loaded via ATLASCLAW_ENCRYPTION_KEY_<key_id>.
         """
-        # Load default key - use hardcoded key, allow env override
-        default_key_b64 = os.environ.get("ATLASCLAW_ENCRYPTION_KEY", DEFAULT_ENCRYPTION_KEY)
-        
+        default_key_b64 = os.environ.get("ATLASCLAW_ENCRYPTION_KEY", "").strip()
+        if not default_key_b64:
+            raise MissingKeyError("ATLASCLAW_ENCRYPTION_KEY is not set")
+
         try:
             default_key = base64.b64decode(default_key_b64)
             self._validate_key(default_key)
             self._keys["default"] = default_key
             self._current_key_id = "default"
-            
-            # Log if using custom key from environment
-            if default_key_b64 != DEFAULT_ENCRYPTION_KEY:
-                logger.info("Using custom encryption key from ATLASCLAW_ENCRYPTION_KEY")
-            else:
-                logger.debug("Using default hardcoded encryption key")
         except Exception as e:
             raise EncryptionError(f"Failed to load default encryption key: {e}") from e
         
@@ -303,8 +288,7 @@ class EnvelopeEncryptionService:
     The data key is encrypted with the master key and stored alongside ciphertext.
     This allows for key rotation without re-encrypting all data.
 
-    Uses hardcoded DEFAULT_ENCRYPTION_KEY as the default master key.
-    Can be overridden via ATLASCLAW_MASTER_KEY environment variable.
+    Requires ATLASCLAW_MASTER_KEY or ATLASCLAW_ENCRYPTION_KEY.
 
     Format: v2:base64(encrypted_data_key + nonce + ciphertext + tag)
     """
@@ -313,15 +297,17 @@ class EnvelopeEncryptionService:
         """Initialize envelope encryption service.
         
         Args:
-            master_key: Optional 32-byte master key. If not provided, uses the
-                       hardcoded DEFAULT_ENCRYPTION_KEY or ATLASCLAW_MASTER_KEY env var.
+            master_key: Optional 32-byte master key. If not provided, reads
+                       ATLASCLAW_MASTER_KEY or ATLASCLAW_ENCRYPTION_KEY.
         """
         if master_key is None:
-            # Try env vars first, then fall back to hardcoded default
-            master_key_b64 = os.environ.get("ATLASCLAW_MASTER_KEY") or \
-                           os.environ.get("ATLASCLAW_ENCRYPTION_KEY") or \
-                           DEFAULT_ENCRYPTION_KEY
-            
+            master_key_b64 = (
+                os.environ.get("ATLASCLAW_MASTER_KEY", "").strip()
+                or os.environ.get("ATLASCLAW_ENCRYPTION_KEY", "").strip()
+            )
+            if not master_key_b64:
+                raise MissingKeyError("ATLASCLAW_MASTER_KEY or ATLASCLAW_ENCRYPTION_KEY is not set")
+
             try:
                 master_key = base64.b64decode(master_key_b64)
             except Exception as e:

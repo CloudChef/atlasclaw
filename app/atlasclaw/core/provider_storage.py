@@ -8,6 +8,7 @@ import hmac
 import importlib.util
 import json
 import re
+import secrets
 import asyncio
 import contextvars
 import time
@@ -70,6 +71,10 @@ async def _provider_initializer_connection(engine: Any, provider_type: str, *, a
                 raise
 
 
+# Anonymous mode has no JWT secret; sign capabilities with a per-process random key.
+_EPHEMERAL_CAPABILITY_KEY = secrets.token_bytes(32)
+
+
 def _http_capability_key() -> bytes:
     """Use Core's shared JWT signing secret so workers verify the same capability."""
     from app.atlasclaw.auth.config import AuthConfig
@@ -77,7 +82,8 @@ def _http_capability_key() -> bytes:
 
     raw_auth = getattr(get_config(), "auth", None)
     auth = raw_auth if isinstance(raw_auth, AuthConfig) else AuthConfig(**(raw_auth or {}))
-    return auth.jwt.expanded().secret_key.encode("utf-8")
+    secret = auth.jwt.expanded().secret_key
+    return secret.encode("utf-8") if secret else _EPHEMERAL_CAPABILITY_KEY
 
 
 class ProviderSchemaError(ValueError):

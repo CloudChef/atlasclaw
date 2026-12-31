@@ -8,6 +8,7 @@ Pytest 閰嶇疆鏂囦欢
 """
 
 import asyncio
+import base64
 import os
 import sys
 from pathlib import Path
@@ -19,6 +20,15 @@ project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 # Default all tests to tests/atlasclaw.test.json unless caller overrides ATLASCLAW_CONFIG
 os.environ.setdefault('ATLASCLAW_CONFIG', str((Path(__file__).parent / 'atlasclaw.test.json').resolve()))
+# Provide deterministic, non-legacy test keys so unit tests can exercise encryption/JWT flows.
+os.environ.setdefault(
+    'ATLASCLAW_ENCRYPTION_KEY',
+    base64.b64encode(b'atlasclaw-pytest-32byte-key-0001').decode('ascii'),
+)
+os.environ.setdefault(
+    'ATLASCLAW_JWT_SECRET',
+    'atlasclaw-pytest-jwt-secret-key-000000000001',
+)
 
 
 

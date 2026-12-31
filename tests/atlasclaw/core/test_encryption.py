@@ -14,7 +14,12 @@ from unittest.mock import patch
 
 import pytest
 
-from app.atlasclaw.core.encryption import EncryptionService, EncryptionError
+from app.atlasclaw.core.encryption import (
+    EncryptionService,
+    EncryptionError,
+    EnvelopeEncryptionService,
+    MissingKeyError,
+)
 
 
 class TestEncryptionService:
@@ -56,19 +61,22 @@ class TestEncryptionService:
         assert decrypted == data
         assert ciphertext.startswith("v1:")
 
-    def test_uses_default_key_when_no_env_var(self) -> None:
-        """Test that hardcoded default key is used when no env var is set."""
-        # Ensure key is not in environment
-        with patch.dict(os.environ, {}, clear=True):
-            # Should succeed with hardcoded default key
-            service = EncryptionService()
-            assert service._current_key_id == "default"
-            
-            # Verify encryption/decryption works
-            plaintext = "test data"
-            ciphertext = service.encrypt(plaintext)
-            decrypted = service.decrypt(ciphertext)
-            assert decrypted == plaintext
+    def test_missing_key_fails_closed(self, valid_key: str) -> None:
+        """Without a configured key there is no built-in fallback."""
+        for env in ({}, {"ATLASCLAW_ENCRYPTION_KEY": "   ", "ATLASCLAW_MASTER_KEY": "   "}):
+            with patch.dict(os.environ, env, clear=True):
+                with pytest.raises(MissingKeyError):
+                    EncryptionService()
+                with pytest.raises(MissingKeyError):
+                    EnvelopeEncryptionService()
+
+        with patch.dict(
+            os.environ,
+            {"ATLASCLAW_MASTER_KEY": "   ", "ATLASCLAW_ENCRYPTION_KEY": valid_key},
+            clear=True,
+        ):
+            env_svc = EnvelopeEncryptionService()
+            assert env_svc.decrypt(env_svc.encrypt("ok")) == "ok"
 
     def test_tamper_detection(self, encryption_service: EncryptionService) -> None:
         """Test that tampering with ciphertext is detected by GCM authentication tag."""

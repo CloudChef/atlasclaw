@@ -72,7 +72,7 @@ Create `/opt/atlasclaw/config/atlasclaw.json`:
   "auth": {
     "provider": "local",
     "jwt": {
-      "secret_key": "${JWT_SECRET_KEY}",
+      "secret_key": "${ATLASCLAW_JWT_SECRET}",
       "expires_minutes": 1440,
       "issuer": "atlasclaw",
       "header_name": "AtlasClaw-Authenticate",
@@ -267,7 +267,7 @@ permanent node failure.
   "auth": {
     "provider": "local",
     "jwt": {
-      "secret_key": "${JWT_SECRET_KEY}",
+      "secret_key": "${ATLASCLAW_JWT_SECRET}",
       "expires_minutes": 1440,
       "issuer": "atlasclaw",
       "header_name": "AtlasClaw-Authenticate",
@@ -412,18 +412,29 @@ docker compose exec mysql mysql -u atlasclaw -p -e "SELECT 1"
 
 AtlasClaw uses **AES-256-GCM** encryption for all sensitive data at rest:
 
-1. **Encryption Key**: Set `ATLASCLAW_ENCRYPTION_KEY` environment variable (base64-encoded 32-byte key)
+1. **Encryption Key**: Set `ATLASCLAW_ENCRYPTION_KEY` environment variable (required, base64-encoded 32-byte key)
    ```bash
-   # Generate a secure key
-   python -c "import secrets; print(secrets.token_urlsafe(32))"
+   # Generate a secure 32-byte base64 key
+   openssl rand -base64 32
    ```
 
-2. **Encrypted Fields**:
-   - LLM API keys (`model_token_configs` table)
+2. **JWT Secret**: Set `ATLASCLAW_JWT_SECRET` environment variable (required when auth is enabled)
+   ```bash
+   openssl rand -hex 32
+   ```
+
+3. **Encrypted Fields**:
+   - LLM API keys (`tokens` and `model_configs` tables)
    - Service provider configurations (`service_provider_configs` table)
    - Channel connection credentials (`channels` table)
 
-3. **Config File Encryption**: Sensitive values in `atlasclaw.json` can use `enc:` prefix:
+4. **Migrating legacy default-key records**:
+   ```bash
+   python -m app.atlasclaw.db.reencrypt_secrets --apply
+   python -m app.atlasclaw.db.reencrypt_secrets --check
+   ```
+
+5. **Config File Encryption**: Sensitive values in `atlasclaw.json` can use `enc:` prefix:
    ```json
    {
      "model": {
