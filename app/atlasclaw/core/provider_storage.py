@@ -30,10 +30,36 @@ _INITIALIZER_LOCK = asyncio.Lock()
 _READY_SCHEMAS: weakref.WeakKeyDictionary[Any, set[tuple[str, str, str]]] = weakref.WeakKeyDictionary()
 
 
+_PG_CONFLICT_SQLSTATES = frozenset({"40P01", "40001", "55P03"})
+
+
+def _pg_advisory_lock_key(provider_type: str) -> int:
+    """Derive a deterministic signed 64-bit PostgreSQL advisory lock key."""
+    digest = hashlib.sha256(f"atlasclaw_provider_schema:{provider_type}".encode("utf-8")).digest()
+    return int.from_bytes(digest[:8], "big", signed=True)
+
+
 @asynccontextmanager
-async def _provider_initializer_connection(engine: Any, provider_type: str, *, acquire_mysql_lock: bool):
-    """Open an initializer transaction and serialize MySQL schema changes across workers."""
-    if not acquire_mysql_lock or getattr(engine.dialect, "name", "") not in {"mysql", "mariadb"}:
+async def _provider_initializer_connection(
+    engine: Any,
+    provider_type: str,
+    *,
+    acquire_lock: bool,
+):
+    """Open an initializer transaction and serialize network-DB schema changes across workers."""
+    dialect_name = str(getattr(getattr(engine, "dialect", None), "name", ""))
+
+    if acquire_lock and dialect_name == "postgresql":
+        lock_id = _pg_advisory_lock_key(provider_type)
+        async with engine.begin() as connection:
+            await connection.execute(
+                text("SELECT pg_advisory_xact_lock(:lock_id)"),
+                {"lock_id": lock_id},
+            )
+            yield connection
+        return
+
+    if not acquire_lock or dialect_name not in {"mysql", "mariadb"}:
         async with engine.begin() as connection:
             yield connection
         return
@@ -99,13 +125,13 @@ class ProviderStorageConflict(ProviderStorageError):
 
 
 def _is_provider_storage_conflict(error: BaseException, dialect: str) -> bool:
-    """Recognize only known SQLite busy and MySQL deadlock/lock-timeout errors."""
+    """Recognize only known SQLite busy, MySQL, and PostgreSQL deadlock/lock-timeout errors."""
     if not isinstance(error, OperationalError):
         return False
     original = error.orig
     args = getattr(original, "args", ())
     code = args[0] if args else None
-    sqlstate = getattr(original, "sqlstate", None)
+    sqlstate = getattr(original, "sqlstate", None) or getattr(original, "pgcode", None)
     if dialect == "sqlite":
         sqlite_code = getattr(original, "sqlite_errorcode", code)
         if isinstance(sqlite_code, int):
@@ -114,6 +140,8 @@ def _is_provider_storage_conflict(error: BaseException, dialect: str) -> bool:
         return "database is locked" in message or "database is busy" in message
     if dialect in {"mysql", "mariadb"}:
         return code in {1205, 1213} or sqlstate == "40001"
+    if dialect == "postgresql":
+        return sqlstate in _PG_CONFLICT_SQLSTATES
     return False
 
 
@@ -445,6 +473,10 @@ class ProviderDatabase:
             getattr(db_config, "db_type", "sqlite") != "sqlite"
             and not getattr(self.manager, "_provider_storage_explicit_init", False)
         )
+        current_engine = self.manager.engine
+        dialect_name = str(getattr(getattr(current_engine, "dialect", None), "name", ""))
+        ident_limit = _identifier_limit(dialect_name)
+        target_schema = getattr(db_config, "schema_name", None) if dialect_name == "postgresql" else None
         metadata = MetaData()
         # A fixed hash avoids overlong/colliding identifiers for hyphenated
         # provider IDs and instance names. Scope columns preserve shared rows.
@@ -475,7 +507,8 @@ class ProviderDatabase:
         for name, policy in self.schema.resources.items():
             source = self.schema.tables[name]
             suffix = hashlib.sha256(policy.table.encode()).hexdigest()[:8]
-            physical_name = f"{prefix}{policy.table[:41]}_{suffix}"
+            max_base = 40 if ident_limit <= 63 else 41
+            physical_name = f"{prefix}{policy.table[:max_base]}_{suffix}"
             self._tables[name] = source.to_metadata(metadata, name=physical_name)
             if "instance_namespace" not in self._tables[name].c:
                 self._tables[name].append_column(Column("instance_namespace", String(64), nullable=False, primary_key=True))
@@ -483,9 +516,13 @@ class ProviderDatabase:
                 if index.unique and "instance_namespace" not in {column.name for column in index.columns}:
                     columns = [column for column in index.columns] + [self._tables[name].c.instance_namespace]
                     self._tables[name].indexes.remove(index)
-                    Index(_bounded_identifier(f"{prefix}{index.name or 'idx'}"), *columns, unique=True)
+                    Index(
+                        _bounded_identifier(f"{prefix}{index.name or 'idx'}", max_length=ident_limit),
+                        *columns,
+                        unique=True,
+                    )
                 else:
-                    index.name = _bounded_identifier(f"{prefix}{index.name or 'idx'}")
+                    index.name = _bounded_identifier(f"{prefix}{index.name or 'idx'}", max_length=ident_limit)
         for source, constraint, elements in source_fk_constraints:
             source.append_constraint(constraint)
             for element in elements:
@@ -500,7 +537,10 @@ class ProviderDatabase:
                     table.constraints.remove(constraint)
                     table.append_constraint(UniqueConstraint(
                         *local_columns, "instance_namespace",
-                        name=_bounded_identifier(f"{prefix}uq_{table.name}_{'_'.join(local_columns)}"),
+                        name=_bounded_identifier(
+                            f"{prefix}uq_{table.name}_{'_'.join(local_columns)}",
+                            max_length=ident_limit,
+                        ),
                     ))
             for local_columns, target_table, target_columns in fk_specs[resource_name]:
                 physical_target = physical_by_source.get(target_table)
@@ -510,10 +550,10 @@ class ProviderDatabase:
                     local_columns + ["instance_namespace"],
                     [f"{physical_target}.{column}" for column in target_columns] + [f"{physical_target}.instance_namespace"],
                     name=_bounded_identifier(
-                        f"{prefix}fk_{hashlib.sha256((table.name + physical_target + '_'.join(local_columns)).encode()).hexdigest()[:16]}"
+                        f"{prefix}fk_{hashlib.sha256((table.name + physical_target + '_'.join(local_columns)).encode()).hexdigest()[:16]}",
+                        max_length=ident_limit,
                     ),
                 ))
-        current_engine = self.manager.engine
         if getattr(self.manager, "_provider_storage_engine", None) is not current_engine:
             self.manager._provider_storage_engine = current_engine
             _READY_SCHEMAS[self.manager] = set()
@@ -552,9 +592,17 @@ class ProviderDatabase:
             async with _provider_initializer_connection(
                 self.manager.engine,
                 self.provider_type,
-                acquire_mysql_lock=not (verify_only or read_only),
+                acquire_lock=not (verify_only or read_only),
             ) as connection:
-                ledger_exists = await connection.run_sync(lambda conn: __import__("sqlalchemy").inspect(conn).has_table(ledger.name))
+                if target_schema:
+                    from app.atlasclaw.db.database import verify_active_schema
+
+                    await verify_active_schema(connection, target_schema)
+                ledger_exists = await connection.run_sync(
+                    lambda conn: __import__("sqlalchemy").inspect(conn).has_table(
+                        ledger.name, schema=target_schema
+                    )
+                )
                 current = None
                 if ledger_exists:
                     state = await connection.execute(select(ledger).where(
@@ -565,12 +613,12 @@ class ProviderDatabase:
                 if current and (current["schema_version"] != self.schema.schema_version or current["fingerprint"] != self.schema.fingerprint):
                     if current["schema_version"] >= self.schema.schema_version or read_only or verify_only:
                         raise ProviderStorageError("Provider schema drift requires an explicit additive migration")
-                    await self._apply_additive_upgrades(connection, ledger, current)
+                    await self._apply_additive_upgrades(connection, ledger, current, target_schema=target_schema)
                     current = {**current, "schema_version": self.schema.schema_version,
                                "fingerprint": self.schema.fingerprint, "status": "ready"}
                 if current and current["status"] == "migration_required":
                     physical_tables = await connection.run_sync(
-                        lambda conn: set(__import__("sqlalchemy").inspect(conn).get_table_names())
+                        lambda conn: set(__import__("sqlalchemy").inspect(conn).get_table_names(schema=target_schema))
                     )
                     if {table.name for table in self._tables.values()} <= physical_tables:
                         await connection.execute(update(ledger).where(
@@ -584,7 +632,7 @@ class ProviderDatabase:
                     if not ledger_exists or not current:
                         raise ProviderStorageError("MySQL provider schema is missing; run the explicit initializer")
                     existing_tables = await connection.run_sync(
-                        lambda conn: set(__import__("sqlalchemy").inspect(conn).get_table_names())
+                        lambda conn: set(__import__("sqlalchemy").inspect(conn).get_table_names(schema=target_schema))
                     )
                     missing = {table.name for table in self._tables.values()} - existing_tables
                     if missing:
@@ -609,7 +657,7 @@ class ProviderDatabase:
                     await connection.run_sync(metadata.create_all)
                 elif current["status"] == "ready":
                     existing_tables = await connection.run_sync(
-                        lambda conn: set(__import__("sqlalchemy").inspect(conn).get_table_names())
+                        lambda conn: set(__import__("sqlalchemy").inspect(conn).get_table_names(schema=target_schema))
                     )
                     missing = {table.name for table in self._tables.values()} - existing_tables
                     if missing:
@@ -736,9 +784,12 @@ class ProviderDatabase:
             "atlasclaw_provider_migration_ledger", metadata,
             Column("provider_type", String(64)), Column("instance_namespace", String(128)),
         )
+        dialect_name = str(getattr(connection.dialect, "name", ""))
+        db_config = getattr(self.manager, "_config", None)
+        target_schema = getattr(db_config, "schema_name", None) if dialect_name == "postgresql" else None
         exists = await connection.run_sync(
             lambda sync_connection: __import__("sqlalchemy").inspect(sync_connection).has_table(
-                import_ledger.name
+                import_ledger.name, schema=target_schema
             )
         )
         if exists:
@@ -760,8 +811,17 @@ class ProviderDatabase:
                         "Cannot register empty provider instance with unverified shared migration provenance"
                     )
 
-    async def _apply_additive_upgrades(self, connection: Any, ledger: Table, current: Mapping[str, Any]) -> None:
+    async def _apply_additive_upgrades(
+        self,
+        connection: Any,
+        ledger: Table,
+        current: Mapping[str, Any],
+        *,
+        target_schema: Optional[str] = None,
+    ) -> None:
         """Apply declared, typed add_column/create_index steps; never run provider SQL."""
+        dialect_name = str(getattr(connection.dialect, "name", ""))
+        ident_limit = _identifier_limit(dialect_name)
         version = int(current["schema_version"])
         steps = {int(item.get("from_version", -1)): item for item in self.schema.migrations
                  if isinstance(item, Mapping) and item.get("to_version") == int(item.get("from_version", -1)) + 1}
@@ -796,7 +856,12 @@ class ProviderDatabase:
                         if not column.nullable and column.server_default is None:
                             raise ProviderSchemaError("add_column on existing rows requires nullable or server_default")
                         present = await connection.run_sync(
-                            lambda conn, t=table: {c["name"] for c in __import__("sqlalchemy").inspect(conn).get_columns(t.name)}
+                            lambda conn, t=table: {
+                                c["name"]
+                                for c in __import__("sqlalchemy").inspect(conn).get_columns(
+                                    t.name, schema=target_schema
+                                )
+                            }
                         )
                         if name not in present:
                             preparer = connection.dialect.identifier_preparer
@@ -807,7 +872,10 @@ class ProviderDatabase:
                         if not columns or set(columns) - set(table.c.keys()):
                             raise ProviderSchemaError("create_index must name model columns")
                         unique = bool(operation.get("unique", False))
-                        index_name = _bounded_identifier(f"ac_{hashlib.sha256(self.provider_type.encode()).hexdigest()[:10]}_{operation.get('name') or 'idx'}")
+                        index_name = _bounded_identifier(
+                            f"ac_{hashlib.sha256(self.provider_type.encode()).hexdigest()[:10]}_{operation.get('name') or 'idx'}",
+                            max_length=ident_limit,
+                        )
                         index = Index(index_name, *(table.c[column] for column in columns), table.c.instance_namespace, unique=unique)
                         await connection.run_sync(lambda conn, idx=index: idx.create(conn, checkfirst=True))
                     elif op == "widen_text_column":
@@ -817,7 +885,7 @@ class ProviderDatabase:
                             raise ProviderSchemaError("widen_text_column must name a non-key model column")
                         if not isinstance(column.type, Text):
                             raise ProviderSchemaError("widen_text_column only supports Text model columns")
-                        if getattr(connection.dialect, "name", "") in {"mysql", "mariadb"}:
+                        if dialect_name in {"mysql", "mariadb"}:
                             present = await connection.run_sync(
                                 lambda conn, t=table: {
                                     c["name"] for c in __import__("sqlalchemy").inspect(conn).get_columns(t.name)
@@ -1226,12 +1294,20 @@ class ProviderDatabase:
                 if existing is None:
                     raise
                 return dict(existing)
+        elif dialect == "postgresql":
+            from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+            physical_pk = [column.name for column in table.primary_key.columns]
+            await session.execute(pg_insert(table).values(**payload).on_conflict_do_nothing(
+                index_elements=physical_pk
+            ))
         else:
             await session.execute(insert(table).values(**payload))
 
-        created = (await session.execute(
-            select(table).where(existing_predicate)
-        )).mappings().first()
+        select_stmt = select(table).where(existing_predicate)
+        if dialect == "postgresql":
+            select_stmt = select_stmt.with_for_update()
+        created = (await session.execute(select_stmt)).mappings().first()
         if created is None:
             raise KeyError(resource)
         return dict(created)
@@ -1255,26 +1331,28 @@ class ProviderDatabase:
             raise ValueError(f"Unknown unique field for {resource}")
 
         namespace = self.namespace_for(policy.name) if "instance_namespace" in table.c else None
-        matches: list[tuple[tuple[str, ...], Optional[str]]] = []
+        matches: list[tuple[tuple[str, ...], Optional[str], tuple[str, ...]]] = []
         for constraint in table.constraints:
             if isinstance(constraint, UniqueConstraint):
-                names = tuple(column.name for column in constraint.columns)
+                actual_cols = tuple(column.name for column in constraint.columns)
+                names = actual_cols
                 if "instance_namespace" in names and namespace is not None:
                     names = tuple(name for name in names if name != "instance_namespace")
                 if set(names) == set(key_fields) and len(names) == len(key_fields):
-                    matches.append((names, constraint.name))
+                    matches.append((names, constraint.name, actual_cols))
         for index in table.indexes:
             if index.unique:
-                names = tuple(column.name for column in index.columns)
+                actual_cols = tuple(column.name for column in index.columns)
+                names = actual_cols
                 if "instance_namespace" in names and namespace is not None:
                     names = tuple(name for name in names if name != "instance_namespace")
                 if set(names) == set(key_fields) and len(names) == len(key_fields):
-                    matches.append((names, index.name))
+                    matches.append((names, index.name, actual_cols))
         if len(matches) != 1 or any(name not in payload for name in key_fields):
             raise ValueError(f"unique_fields must match one complete declared unique key for {resource}")
         if any(payload[name] is None for name in key_fields):
             raise ValueError("Unique key values cannot be null")
-        physical_fields, constraint_name = matches[0]
+        physical_fields, constraint_name, actual_constraint_cols = matches[0]
         lookup = {name: {"eq": payload[name]} for name in physical_fields}
         predicate = self._where(policy, table, lookup)
         session = self._session_or_fail()
@@ -1301,9 +1379,18 @@ class ProviderDatabase:
                 if existing is None:
                     raise
                 return dict(existing)
+        elif dialect == "postgresql":
+            from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+            await session.execute(pg_insert(table).values(**payload).on_conflict_do_nothing(
+                index_elements=list(actual_constraint_cols)
+            ))
         else:
             await session.execute(insert(table).values(**payload))
-        existing = (await session.execute(select(table).where(predicate))).mappings().first()
+        select_stmt = select(table).where(predicate)
+        if dialect == "postgresql":
+            select_stmt = select_stmt.with_for_update()
+        existing = (await session.execute(select_stmt)).mappings().first()
         if existing is None:
             raise KeyError(resource)
         return dict(existing)
@@ -1421,12 +1508,18 @@ def _instance_state_key(instance: str) -> str:
     return "inst_" + hashlib.sha256(str(instance).encode("utf-8")).hexdigest()[:32]
 
 
-def _bounded_identifier(value: str) -> str:
-    """Create a deterministic SQL identifier within MySQL's 64-character cap."""
+def _identifier_limit(dialect_name: str) -> int:
+    """Return max SQL identifier length: 63 for PostgreSQL, 64 for MySQL/SQLite."""
+    return 63 if str(dialect_name or "").lower() == "postgresql" else 64
+
+
+def _bounded_identifier(value: str, *, max_length: int = 64) -> str:
+    """Create a deterministic SQL identifier within the dialect length cap."""
     raw = str(value)
-    if len(raw) <= 64:
+    if len(raw) <= max_length:
         return raw
-    return f"{raw[:55]}_{hashlib.sha256(raw.encode()).hexdigest()[:8]}"
+    prefix_len = max_length - 9
+    return f"{raw[:prefix_len]}_{hashlib.sha256(raw.encode()).hexdigest()[:8]}"
 
 
 # Stable public spelling for providers that prefer the abbreviated contract name.

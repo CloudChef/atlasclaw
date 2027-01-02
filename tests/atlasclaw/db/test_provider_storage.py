@@ -187,7 +187,7 @@ async def test_mysql_initializer_uses_database_lock_and_releases_it():
             return ConnectionContext(self.connection)
 
     engine = Engine([1, 1])
-    async with _provider_initializer_connection(engine, "audit-report", acquire_mysql_lock=True):
+    async with _provider_initializer_connection(engine, "audit-report", acquire_lock=True):
         pass
     assert ["GET_LOCK" in item[0] for item in engine.connection.statements] == [True, False]
     assert engine.connection.statements[0][1]["timeout_seconds"] == 30
@@ -198,7 +198,7 @@ async def test_mysql_initializer_uses_database_lock_and_releases_it():
 
     rolled_back = Engine([1, 1])
     with pytest.raises(RuntimeError, match="initializer failure"):
-        async with _provider_initializer_connection(rolled_back, "audit-report", acquire_mysql_lock=True):
+        async with _provider_initializer_connection(rolled_back, "audit-report", acquire_lock=True):
             raise RuntimeError("initializer failure")
     assert rolled_back.connection.events == [
         "GET_LOCK", "commit", "transaction_begin", "transaction_rollback",
@@ -207,7 +207,7 @@ async def test_mysql_initializer_uses_database_lock_and_releases_it():
 
     release_failed = Engine([1, 0])
     with pytest.raises(ProviderStorageError, match="release provider schema initialization lock"):
-        async with _provider_initializer_connection(release_failed, "audit-report", acquire_mysql_lock=True):
+        async with _provider_initializer_connection(release_failed, "audit-report", acquire_lock=True):
             pass
     assert release_failed.connection.events == [
         "GET_LOCK", "commit", "transaction_begin", "transaction_commit",
@@ -216,12 +216,12 @@ async def test_mysql_initializer_uses_database_lock_and_releases_it():
 
     denied = Engine([0])
     with pytest.raises(ProviderStorageError, match="initialization lock"):
-        async with _provider_initializer_connection(denied, "audit-report", acquire_mysql_lock=True):
+        async with _provider_initializer_connection(denied, "audit-report", acquire_lock=True):
             pytest.fail("lock denial must not enter initializer transaction body")
     assert len(denied.connection.statements) == 1
 
     verify_only = Engine([])
-    async with _provider_initializer_connection(verify_only, "audit-report", acquire_mysql_lock=False):
+    async with _provider_initializer_connection(verify_only, "audit-report", acquire_lock=False):
         pass
     assert verify_only.connection.statements == []
     assert verify_only.connection.events == ["transaction_begin", "transaction_commit"]

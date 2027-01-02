@@ -3,7 +3,7 @@
 
 """Database connection management for AtlasClaw.
 
-Supports SQLite (open source) and MySQL (enterprise) backends.
+Supports SQLite (open source), MySQL, and PostgreSQL backends.
 """
 
 from __future__ import annotations
@@ -16,6 +16,9 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncGenerator, Optional
 
+from pydantic import ValidationError
+from sqlalchemy import text
+from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -23,34 +26,43 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 from sqlalchemy.orm import DeclarativeBase
-from sqlalchemy.pool import NullPool, QueuePool
+from sqlalchemy.pool import NullPool
+
+from app.atlasclaw.core.config_schema import (
+    DatabaseConfig as SchemaDatabaseConfig,
+    format_validation_errors,
+    normalize_optional_schema,
+    normalize_sslmode,
+    resolve_database_path,
+)
 
 logger = logging.getLogger(__name__)
 
 
-def _resolve_mysql_tls(config_value: Any = True) -> bool:
-    """Resolve MySQL TLS flag: MYSQL_TLS env var takes priority over config file.
+def _validate_readable_tls_file(path_str: str, label: str) -> None:
+    if not path_str:
+        return
+    path = Path(path_str)
+    if not path.exists():
+        raise ValueError(f"{label} file does not exist: {path_str}")
+    if not path.is_file():
+        raise ValueError(f"{label} path is not a regular file: {path_str}")
+    if not os.access(path, os.R_OK):
+        raise PermissionError(f"{label} file is not readable: {path_str}")
 
-    Accepts 'true'/'false'/'1'/'0'/'yes'/'no' (case-insensitive).
-    Defaults to True when the env var is absent.
-    """
-    env_val = os.environ.get("MYSQL_TLS")
-    if env_val is not None:
-        return env_val.strip().lower() not in ("false", "0", "no")
-    if isinstance(config_value, bool):
-        return config_value
-    if isinstance(config_value, str):
-        return config_value.strip().lower() not in ("false", "0", "no")
-    return bool(config_value)
+
+def _resolve_mysql_tls(config_value: Any = True) -> bool:
+    """Resolve MySQL TLS flag: MYSQL_TLS env var takes priority over config file."""
+    val = os.environ.get("MYSQL_TLS", config_value)
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        return val.strip().lower() not in ("false", "0", "no")
+    return bool(val)
 
 
 def build_mysql_connect_args(tls: bool) -> dict[str, Any]:
-    """Build aiomysql connect_args for the given TLS setting.
-
-    When *tls* is True an SSL context that skips certificate verification is
-    created so the driver negotiates TLS without requiring a trusted CA chain.
-    When *tls* is False an empty dict is returned (plain-text connection).
-    """
+    """Build aiomysql connect_args for the given TLS setting."""
     if not tls:
         return {}
     ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -59,13 +71,55 @@ def build_mysql_connect_args(tls: bool) -> dict[str, Any]:
     return {"ssl": ssl_ctx}
 
 
-def _ensure_aiomysql_ping_compat() -> None:
-    """Guard against legacy SQLAlchemy aiomysql ping(self, reconnect) lacking a default.
+def build_pg_connect_args(
+    *,
+    sslmode: str,
+    schema: Optional[str] = None,
+    sslrootcert: str = "",
+    sslcert: str = "",
+    sslkey: str = "",
+) -> dict[str, Any]:
+    """Build libpq/psycopg connect_args for PostgreSQL."""
+    for val, label in (
+        (sslrootcert, "TLS root CA (sslrootcert)"),
+        (sslcert, "TLS client certificate (sslcert)"),
+        (sslkey, "TLS client key (sslkey)"),
+    ):
+        _validate_readable_tls_file(val, label)
+    args: dict[str, Any] = {"sslmode": sslmode}
+    for key, val in (("sslrootcert", sslrootcert), ("sslcert", sslcert), ("sslkey", sslkey)):
+        if val:
+            args[key] = val
+    if schema:
+        args["options"] = f'-csearch_path="{schema}"'
+    return args
 
-    Older SQLAlchemy releases defined AsyncAdapt_aiomysql_connection.ping(self, reconnect)
-    without default False (CC-158165), causing TypeError when do_ping() invoked ping().
-    On modern SQLAlchemy versions where reconnect already defaults to False this is a no-op.
-    """
+
+def _assert_active_schema(actual: Any, expected_schema: str) -> str:
+    if actual != expected_schema:
+        raise RuntimeError(
+            f"Target database schema {expected_schema!r} is missing or inaccessible "
+            f"(current_schema()={actual!r}); create the schema and grant USAGE/CREATE "
+            "before starting AtlasClaw."
+        )
+    return str(actual)
+
+
+def verify_active_schema_sync(connection: Any, expected_schema: Optional[str]) -> Optional[str]:
+    if not expected_schema:
+        return None
+    return _assert_active_schema(connection.execute(text("SELECT current_schema()")).scalar_one_or_none(), expected_schema)
+
+
+async def verify_active_schema(connection: Any, expected_schema: Optional[str]) -> Optional[str]:
+    if not expected_schema:
+        return None
+    res = await connection.execute(text("SELECT current_schema()"))
+    return _assert_active_schema(res.scalar_one_or_none(), expected_schema)
+
+
+def _ensure_aiomysql_ping_compat() -> None:
+    """Guard against legacy SQLAlchemy aiomysql ping(self, reconnect) lacking a default."""
     try:
         from sqlalchemy.dialects.mysql.aiomysql import AsyncAdapt_aiomysql_connection
     except Exception:
@@ -74,27 +128,21 @@ def _ensure_aiomysql_ping_compat() -> None:
     if not callable(orig_ping):
         return
     try:
-        reconnect_param = inspect.signature(orig_ping).parameters.get("reconnect")
+        param = inspect.signature(orig_ping).parameters.get("reconnect")
     except (TypeError, ValueError):
         return
-    if reconnect_param is None or reconnect_param.default is not inspect.Parameter.empty:
+    if param is None or param.default is not inspect.Parameter.empty:
         return
-
-    def _compat_ping(self: Any, reconnect: bool = False) -> Any:
-        return orig_ping(self, reconnect)
-
-    AsyncAdapt_aiomysql_connection.ping = _compat_ping  # type: ignore[method-assign]
+    AsyncAdapt_aiomysql_connection.ping = lambda self, reconnect=False: orig_ping(self, reconnect)  # type: ignore[method-assign]
     logger.info("Applied legacy aiomysql ping(reconnect=False) compatibility wrapper")
 
 
 class Base(DeclarativeBase):
     """Base class for all SQLAlchemy models."""
 
-    pass
-
 
 class DatabaseConfig:
-    """Database configuration schema."""
+    """Runtime database configuration shared by app startup, Alembic, and CLIs."""
 
     def __init__(
         self,
@@ -107,74 +155,168 @@ class DatabaseConfig:
         mysql_password: Optional[str] = None,
         mysql_charset: str = "utf8mb4",
         mysql_tls: bool = True,
+        postgresql_host: Optional[str] = None,
+        postgresql_port: int = 5432,
+        postgresql_database: Optional[str] = None,
+        postgresql_schema: Optional[str] = None,
+        postgresql_user: Optional[str] = None,
+        postgresql_password: Optional[str] = None,
+        postgresql_sslmode: str = "verify-full",
+        postgresql_sslrootcert: str = "",
+        postgresql_sslcert: str = "",
+        postgresql_sslkey: str = "",
         pool_size: int = 5,
         max_overflow: int = 10,
         pool_pre_ping: bool = True,
         pool_recycle: int = 1800,
         echo: bool = False,
     ):
-        self.db_type = db_type
-        self.sqlite_path = sqlite_path or "./data/atlasclaw.db"
-        self.mysql_host = mysql_host
-        self.mysql_port = mysql_port
-        self.mysql_database = mysql_database
-        self.mysql_user = mysql_user
-        self.mysql_password = mysql_password
-        self.mysql_charset = mysql_charset
-        self.mysql_tls = mysql_tls
-        self.pool_size = pool_size
-        self.max_overflow = max_overflow
-        self.pool_pre_ping = pool_pre_ping
-        self.pool_recycle = pool_recycle
-        self.echo = echo
+        self.db_type = str(db_type or "sqlite").strip().lower()
+        cleaned_sqlite = sqlite_path.strip() if isinstance(sqlite_path, str) else ""
+        self.sqlite_path = cleaned_sqlite or "./data/atlasclaw.db"
+        self.mysql_host, self.mysql_port, self.mysql_database = mysql_host, int(mysql_port), mysql_database
+        self.mysql_user, self.mysql_password = mysql_user, mysql_password
+        self.mysql_charset, self.mysql_tls = mysql_charset, mysql_tls
+
+        self.postgresql_host, self.postgresql_port, self.postgresql_database = (
+            postgresql_host, int(postgresql_port), postgresql_database
+        )
+        self.postgresql_schema = normalize_optional_schema(postgresql_schema)
+        self.postgresql_user, self.postgresql_password = postgresql_user, postgresql_password
+        self.postgresql_sslmode = normalize_sslmode(postgresql_sslmode)
+        self.postgresql_sslrootcert = str(postgresql_sslrootcert or "").strip()
+        self.postgresql_sslcert = str(postgresql_sslcert or "").strip()
+        self.postgresql_sslkey = str(postgresql_sslkey or "").strip()
+        if bool(self.postgresql_sslcert) != bool(self.postgresql_sslkey):
+            raise ValueError("PostgreSQL sslcert and sslkey must both be set or both be empty")
+
+        self.pool_size, self.max_overflow = int(pool_size), int(max_overflow)
+        self.pool_pre_ping, self.echo = bool(pool_pre_ping), bool(echo)
+        self.pool_recycle = 1800 if pool_recycle is None else int(pool_recycle)
+
+    @property
+    def schema_name(self) -> Optional[str]:
+        return self.postgresql_schema if self.db_type == "postgresql" else None
 
     @classmethod
-    def from_config(cls, config: dict[str, Any]) -> "DatabaseConfig":
-        """Create DatabaseConfig from atlasclaw.json config dict."""
-        db_config = config.get("database") or {}
-        db_type = db_config.get("type", "sqlite")
-        sqlite_config = db_config.get("sqlite") or {}
-        mysql_config = db_config.get("mysql") or {}
+    def from_config(
+        cls,
+        config: dict[str, Any],
+        *,
+        base_dir: Optional[str | Path] = None,
+    ) -> "DatabaseConfig":
+        """Validate via SchemaDatabaseConfig and resolve relative paths."""
+        if not isinstance(config, dict):
+            raise ValueError("configuration must be an object")
+        raw_db = config.get("database")
+        if raw_db is None:
+            raw_db = {}
+        elif not isinstance(raw_db, dict):
+            raise ValueError("database configuration must be an object")
+        try:
+            parsed = SchemaDatabaseConfig.model_validate(raw_db)
+        except ValidationError as exc:
+            raise ValueError(f"Database configuration is invalid: {format_validation_errors(exc.errors())}") from None
 
+        sq_path = (parsed.sqlite.path.strip() if parsed.sqlite else "") or "./data/atlasclaw.db"
+        if base_dir is not None:
+            sq_path = resolve_database_path(sq_path, base_dir)
+        my = parsed.mysql
+        pg = parsed.postgresql
+        pg_root = resolve_database_path(pg.sslrootcert, base_dir) if (pg and base_dir is not None) else (pg.sslrootcert if pg else "")
+        pg_cert = resolve_database_path(pg.sslcert, base_dir) if (pg and base_dir is not None) else (pg.sslcert if pg else "")
+        pg_key = resolve_database_path(pg.sslkey, base_dir) if (pg and base_dir is not None) else (pg.sslkey if pg else "")
         return cls(
-            db_type=db_type,
-            sqlite_path=sqlite_config.get("path", "./data/atlasclaw.db"),
-            mysql_host=mysql_config.get("host"),
-            mysql_port=mysql_config.get("port", 3306),
-            mysql_database=mysql_config.get("database"),
-            mysql_user=mysql_config.get("user"),
-            mysql_password=mysql_config.get("password"),
-            mysql_charset=mysql_config.get("charset", "utf8mb4"),
-            mysql_tls=_resolve_mysql_tls(mysql_config.get("tls", True)),
-            pool_size=db_config.get("pool_size", 5),
-            max_overflow=db_config.get("max_overflow", 10),
-            pool_pre_ping=db_config.get("pool_pre_ping", True),
-            pool_recycle=db_config.get("pool_recycle", 1800),
-            echo=db_config.get("echo", False),
+            db_type=parsed.type,
+            sqlite_path=sq_path,
+            mysql_host=my.host if my else None,
+            mysql_port=my.port if my else 3306,
+            mysql_database=my.database if my else "atlasclaw",
+            mysql_user=my.user if my else None,
+            mysql_password=my.password if my else None,
+            mysql_charset=my.charset if my else "utf8mb4",
+            mysql_tls=_resolve_mysql_tls(my.tls if my else True),
+            postgresql_host=pg.host if pg else None,
+            postgresql_port=pg.port if pg else 5432,
+            postgresql_database=pg.database if pg else "atlasclaw",
+            postgresql_schema=pg.schema_ if pg else None,
+            postgresql_user=pg.user if pg else None,
+            postgresql_password=pg.password if pg else None,
+            postgresql_sslmode=pg.sslmode if pg else "verify-full",
+            postgresql_sslrootcert=pg_root,
+            postgresql_sslcert=pg_cert,
+            postgresql_sslkey=pg_key,
+            pool_size=parsed.pool_size,
+            max_overflow=parsed.max_overflow,
+            pool_pre_ping=parsed.pool_pre_ping,
+            pool_recycle=parsed.pool_recycle,
+            echo=parsed.echo,
         )
 
-    def get_connection_url(self) -> str:
-        """Build database connection URL."""
+    @staticmethod
+    def _build_network_url(
+        drivername: str,
+        label: str,
+        host: Optional[str],
+        port: int,
+        database: Optional[str],
+        user: Optional[str],
+        password: Optional[str],
+        query: Optional[dict[str, str]] = None,
+    ) -> URL:
+        if not host or not database or not user:
+            raise ValueError(f"{label} host, user, and database must be configured")
+        return URL.create(
+            drivername,
+            username=user,
+            password=password or "",
+            host=host,
+            port=port,
+            database=database,
+            query=query or {},
+        )
+
+    def get_engine_url(self) -> URL:
         if self.db_type == "sqlite":
-            # Ensure parent directory exists
             Path(self.sqlite_path).parent.mkdir(parents=True, exist_ok=True)
-            return f"sqlite+aiosqlite:///{self.sqlite_path}"
-        elif self.db_type == "mysql":
-            return (
-                f"mysql+aiomysql://{self.mysql_user}:{self.mysql_password}"
-                f"@{self.mysql_host}:{self.mysql_port}/{self.mysql_database}"
-                f"?charset={self.mysql_charset}"
+            return URL.create("sqlite+aiosqlite", database=self.sqlite_path)
+        if self.db_type == "mysql":
+            return self._build_network_url(
+                "mysql+aiomysql", "MySQL", self.mysql_host, self.mysql_port,
+                self.mysql_database, self.mysql_user, self.mysql_password,
+                {"charset": self.mysql_charset or "utf8mb4"},
             )
-        else:
-            raise ValueError(f"Unsupported database type: {self.db_type}")
+        if self.db_type == "postgresql":
+            return self._build_network_url(
+                "postgresql+psycopg", "PostgreSQL", self.postgresql_host, self.postgresql_port,
+                self.postgresql_database, self.postgresql_user, self.postgresql_password,
+            )
+        raise ValueError(f"Unsupported database type: {self.db_type}")
+
+    def get_connection_url(self) -> str:
+        return self.get_engine_url().render_as_string(hide_password=False)
+
+    def get_redacted_url(self) -> str:
+        return self.get_engine_url().render_as_string(hide_password=True)
+
+    def get_connect_args(self) -> dict[str, Any]:
+        if self.db_type == "sqlite":
+            return {}
+        if self.db_type == "mysql":
+            return build_mysql_connect_args(self.mysql_tls)
+        if self.db_type == "postgresql":
+            return build_pg_connect_args(
+                sslmode=self.postgresql_sslmode,
+                schema=self.postgresql_schema,
+                sslrootcert=self.postgresql_sslrootcert,
+                sslcert=self.postgresql_sslcert,
+                sslkey=self.postgresql_sslkey,
+            )
+        raise ValueError(f"Unsupported database type: {self.db_type}")
 
 
 class DatabaseManager:
-    """Manages database connections and sessions.
-
-    This is a singleton-like manager that should be initialized once
-    at application startup.
-    """
+    """Manages database connections and sessions."""
 
     _instance: Optional["DatabaseManager"] = None
     _engine: Optional[AsyncEngine] = None
@@ -188,51 +330,40 @@ class DatabaseManager:
 
     @classmethod
     def get_instance(cls) -> "DatabaseManager":
-        """Get the singleton instance."""
         if cls._instance is None:
             cls._instance = cls()
         return cls._instance
 
     async def initialize(self, config: DatabaseConfig) -> None:
-        """Initialize database connection pool.
-
-        Args:
-            config: Database configuration
-        """
         self._config = config
-        url = config.get_connection_url()
+        url = config.get_engine_url()
+        logger.info("Initializing database connection: %s", config.db_type)
 
-        logger.info(f"Initializing database connection: {config.db_type}")
-
-        # Create engine with appropriate pool settings
         if config.db_type == "sqlite":
-            # SQLite doesn't support connection pooling well
-            self._engine = create_async_engine(
-                url,
-                echo=config.echo,
-                poolclass=NullPool,
-            )
-        else:
-            # MySQL with connection pooling, pre-ping, and idle connection recycling
-            if config.pool_pre_ping:
+            engine = create_async_engine(url, echo=config.echo, poolclass=NullPool)
+        elif config.db_type in {"mysql", "postgresql"}:
+            if config.db_type == "mysql" and config.pool_pre_ping:
                 _ensure_aiomysql_ping_compat()
-            self._engine = create_async_engine(
+            engine = create_async_engine(
                 url,
                 echo=config.echo,
                 pool_size=config.pool_size,
                 max_overflow=config.max_overflow,
                 pool_pre_ping=config.pool_pre_ping,
                 pool_recycle=config.pool_recycle,
-                connect_args=build_mysql_connect_args(config.mysql_tls),
+                connect_args=config.get_connect_args(),
             )
             logger.info(
-                "MySQL pool initialized (tls=%s, pre_ping=%s, pool_recycle=%s)",
-                config.mysql_tls,
+                "%s pool initialized (schema=%s, pre_ping=%s, pool_recycle=%s)",
+                config.db_type.upper(),
+                config.schema_name or "<default>",
                 config.pool_pre_ping,
                 config.pool_recycle,
             )
+        else:
+            raise ValueError(f"Unsupported database type: {config.db_type}")
 
-        # Create session factory
+        self._engine = engine
         self._session_factory = async_sessionmaker(
             bind=self._engine,
             class_=AsyncSession,
@@ -241,38 +372,35 @@ class DatabaseManager:
             autoflush=False,
         )
 
+        if config.db_type == "postgresql" and config.schema_name:
+            try:
+                async with self._engine.connect() as conn:
+                    await verify_active_schema(conn, config.schema_name)
+            except BaseException:
+                await self.close()
+                raise
+
         logger.info("Database connection initialized successfully")
 
     async def create_tables(self) -> None:
-        """Create all tables (for development/testing)."""
         if self._engine is None:
             raise RuntimeError("Database not initialized")
-
         async with self._engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
-
         logger.info("Database tables created")
 
     async def close(self) -> None:
-        """Close database connections."""
-        if self._engine:
-            await self._engine.dispose()
-            self._engine = None
-            self._session_factory = None
+        engine = self._engine
+        self._engine = None
+        self._session_factory = None
+        if engine is not None:
+            await engine.dispose()
             logger.info("Database connections closed")
 
     @asynccontextmanager
     async def get_session(self) -> AsyncGenerator[AsyncSession, None]:
-        """Get a database session.
-
-        Usage:
-            async with db_manager.get_session() as session:
-                # Use session
-                pass
-        """
         if self._session_factory is None:
             raise RuntimeError("Database not initialized. Call initialize() first.")
-
         session = self._session_factory()
         try:
             yield session
@@ -285,23 +413,19 @@ class DatabaseManager:
 
     @property
     def engine(self) -> AsyncEngine:
-        """Get the database engine."""
         if self._engine is None:
             raise RuntimeError("Database not initialized")
         return self._engine
 
     @property
     def is_initialized(self) -> bool:
-        """Check if database is initialized."""
         return self._engine is not None
 
 
-# Global convenience functions
 _db_manager: Optional[DatabaseManager] = None
 
 
 def get_db_manager() -> DatabaseManager:
-    """Get the global database manager instance."""
     global _db_manager
     if _db_manager is None:
         _db_manager = DatabaseManager.get_instance()
@@ -309,10 +433,6 @@ def get_db_manager() -> DatabaseManager:
 
 
 async def init_database(config: DatabaseConfig) -> DatabaseManager:
-    """Initialize the global database manager.
-
-    This should be called once at application startup.
-    """
     global _db_manager
     _db_manager = DatabaseManager.get_instance()
     await _db_manager.initialize(config)
@@ -320,32 +440,15 @@ async def init_database(config: DatabaseConfig) -> DatabaseManager:
 
 
 async def get_db_session() -> AsyncGenerator[AsyncSession, None]:
-    """FastAPI dependency to get a database session.
-
-    Usage in FastAPI:
-        @router.get("/")
-        async def handler(session: AsyncSession = Depends(get_db_session)):
-            # Use session
-            pass
-    """
     manager = get_db_manager()
     async with manager.get_session() as session:
         yield session
 
 
 async def get_db_session_dependency() -> AsyncGenerator[AsyncSession, None]:
-    """FastAPI dependency for getting a database session.
-
-    Usage in FastAPI routes:
-        @router.get("/items")
-        async def list_items(session: AsyncSession = Depends(get_db_session_dependency)):
-            # Use session
-            pass
-    """
     manager = get_db_manager()
     if not manager.is_initialized:
         raise RuntimeError("Database not initialized. Call initialize() first.")
-    
     session = manager._session_factory()
     try:
         yield session

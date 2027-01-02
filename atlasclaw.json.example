@@ -7,7 +7,7 @@
     "path": "./.atlasclaw"
   },
   "database": {
-    "_comment": "Default sqlite. Switch type to mysql in enterprise deployments.",
+    "_comment": "Default sqlite. Switch type to mysql or postgresql in enterprise deployments.",
     "type": "sqlite",
     "sqlite": {
       "path": "./data/atlasclaw.db"
@@ -19,6 +19,16 @@
       "user": "${MYSQL_USER}",
       "password": "${MYSQL_PASSWORD}",
       "charset": "utf8mb4"
+    },
+    "postgresql": {
+      "host": "${POSTGRESQL_HOST}",
+      "port": 5432,
+      "database": "atlasclaw",
+      "schema": "atlasclaw",
+      "user": "${POSTGRESQL_USER}",
+      "password": "${ATLASCLAW_POSTGRESQL_PASSWORD}",
+      "sslmode": "verify-full",
+      "sslrootcert": ""
     },
     "pool_size": 5,
     "max_overflow": 10,

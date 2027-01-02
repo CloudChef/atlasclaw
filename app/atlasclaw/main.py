@@ -291,30 +291,11 @@ async def lifespan(app: FastAPI):
     db_config: DatabaseConfig | None = None
     if config.database:
         try:
-            db_config = DatabaseConfig.from_config({
-                "database": {
-                    "type": config.database.type,
-                    "sqlite": {"path": config.database.sqlite.path} if config.database.sqlite else {},
-                    "mysql": {
-                        "host": config.database.mysql.host,
-                        "port": config.database.mysql.port,
-                        "database": config.database.mysql.database,
-                        "user": config.database.mysql.user,
-                        "password": config.database.mysql.password,
-                        "charset": config.database.mysql.charset,
-                        "tls": config.database.mysql.tls,
-                    } if config.database.mysql else {},
-                    "pool_size": config.database.pool_size,
-                    "max_overflow": config.database.max_overflow,
-                    "pool_pre_ping": config.database.pool_pre_ping,
-                    "pool_recycle": config.database.pool_recycle,
-                    "echo": config.database.echo,
-                }
-            })
+            db_config = DatabaseConfig.from_config(
+                {"database": config.database.model_dump(mode="python", by_alias=True)},
+                base_dir=config_root,
+            )
             await init_database(db_config)
-
-            if db_config.db_type not in {"sqlite", "mysql"}:
-                raise RuntimeError(f"Unsupported database type: {db_config.db_type}")
 
             if ha_runtime_settings.enabled:
                 print("[AtlasClaw] HA database migrations are deployment-owned")
