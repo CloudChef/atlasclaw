@@ -21,6 +21,7 @@ from typing import Any, Awaitable, Callable, Literal, Mapping, Optional, TypeVar
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.mysql import insert as mysql_insert
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import OperationalError
 
@@ -31,8 +32,9 @@ DEFAULT_LEASE_SECONDS = 60
 MAX_LEASE_SECONDS = 3600
 MAX_NAMESPACE_LENGTH = 191
 _OWNER = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
-_SUPPORTED_DIALECTS = frozenset({"mysql", "sqlite"})
+_SUPPORTED_DIALECTS = frozenset({"mysql", "sqlite", "postgresql"})
 _RETRYABLE_MYSQL_ERRORS = frozenset({1205, 1213})
+_RETRYABLE_PG_SQLSTATES = frozenset({"40P01", "40001", "55P03"})
 _T = TypeVar("_T")
 
 
@@ -96,19 +98,34 @@ def _dialect(db) -> str:
 
 
 async def _clock(db) -> int:
-    expr = func.unix_timestamp() if _dialect(db) == "mysql" else func.strftime("%s", "now")
+    dialect = _dialect(db)
+    if dialect == "mysql":
+        expr = func.unix_timestamp()
+    elif dialect == "postgresql":
+        expr = func.floor(func.extract("epoch", func.now()))
+    else:
+        expr = func.strftime("%s", "now")
     return int(await db.scalar(select(expr)))
 
 
+def _is_retryable_cache_error(exc: OperationalError) -> bool:
+    orig = getattr(exc, "orig", None)
+    args = getattr(orig, "args", (None,))
+    if args and args[0] in _RETRYABLE_MYSQL_ERRORS:
+        return True
+    sqlstate = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+    return sqlstate in _RETRYABLE_PG_SQLSTATES
+
+
 def _retry_once(method: Callable[..., Awaitable[_T]]) -> Callable[..., Awaitable[_T]]:
-    """Retry a short write transaction once after a MySQL lock timeout or deadlock."""
+    """Retry a short write transaction once after a transient lock timeout or deadlock."""
 
     @functools.wraps(method)
     async def wrapper(*args: Any, **kwargs: Any) -> _T:
         try:
             return await method(*args, **kwargs)
         except OperationalError as exc:
-            if getattr(getattr(exc, "orig", None), "args", (None,))[0] not in _RETRYABLE_MYSQL_ERRORS:
+            if not _is_retryable_cache_error(exc):
                 raise
             await asyncio.sleep(0.05)
             return await method(*args, **kwargs)
@@ -146,8 +163,13 @@ class ProviderCache:
     async def _lock_entry(db, namespace: str, digest: str) -> Entry:
         """Ensure the key row exists and acquire its row lock for this transaction."""
         values = {"namespace": namespace, "key_hash": digest}
-        if _dialect(db) == "mysql":
+        dialect = _dialect(db)
+        if dialect == "mysql":
             stmt = mysql_insert(Entry).values(**values).on_duplicate_key_update(key_hash=digest)
+        elif dialect == "postgresql":
+            stmt = pg_insert(Entry).values(**values).on_conflict_do_nothing(
+                index_elements=["namespace", "key_hash"]
+            )
         else:
             stmt = sqlite_insert(Entry).values(**values).on_conflict_do_nothing()
         await db.execute(stmt)

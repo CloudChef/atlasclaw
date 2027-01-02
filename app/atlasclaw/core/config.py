@@ -17,7 +17,12 @@ from typing import Optional, Any
 from pydantic import ValidationError
 from dotenv import load_dotenv
 
-from app.atlasclaw.core.config_schema import AtlasClawConfig, SqliteDatabaseConfig
+from app.atlasclaw.core.config_schema import (
+    AtlasClawConfig,
+    DatabaseConfig as SchemaDatabaseConfig,
+    SqliteDatabaseConfig,
+    format_validation_errors,
+)
 from app.atlasclaw.core.user_paths import user_runtime_dir
 
 
@@ -133,22 +138,23 @@ initializeConfiguration manager
         try:
             self._config = AtlasClawConfig(**config_dict)
         except ValidationError as e:
-            # Never discard workspace/auth/model settings because a locale is invalid.
-            if any(
-                error["loc"][:2] == ("agent_defaults", "response_language")
-                for error in e.errors()
-            ):
+            for section, label in (("database", "Database"), ("embed_integration", "Embed integration")):
+                errs = [err for err in e.errors() if (err.get("loc") or (None,))[0] == section]
+                if errs:
+                    raise ValueError(f"{label} configuration is invalid: {format_validation_errors(errs)}") from None
+            if any(err["loc"][:2] == ("agent_defaults", "response_language") for err in e.errors()):
                 raise
-            embed_errors = [
-                error
-                for error in e.errors()
-                if error.get("loc") and error["loc"][0] == "embed_integration"
-            ]
-            if embed_errors:
-                raise ValueError(f"Embed integration configuration is invalid: {e}") from e
-            # Config validation failed, use defaults
-            print(f"[ConfigManager] Config validation failed, using defaults: {e}")
+            raw_db = config_dict.get("database")
+            validated_db = SchemaDatabaseConfig.model_validate(raw_db) if raw_db is not None else None
+            if validated_db is not None and validated_db.type != "sqlite":
+                raise ValueError(
+                    f"Configuration is invalid while external database {validated_db.type!r} is configured: "
+                    f"{format_validation_errors(e.errors())}"
+                ) from None
+            print(f"[ConfigManager] Config validation failed, using defaults: {format_validation_errors(e.errors())}")
             self._config = AtlasClawConfig()
+            if validated_db is not None:
+                self._config.database = validated_db
 
         self._normalize_config_paths()
         
@@ -166,10 +172,16 @@ initializeConfiguration manager
         self._config.workspace.path = resolve(self._config.workspace.path)
         self._config.providers_root = resolve(self._config.providers_root)
         if self._config.database is not None:
+            from app.atlasclaw.core.config_schema import DATABASE_PATH_FIELDS, resolve_database_path
+
             if self._config.database.sqlite is None and self._config.database.type == "sqlite":
                 self._config.database.sqlite = SqliteDatabaseConfig()
-            if self._config.database.sqlite is not None:
-                self._config.database.sqlite.path = resolve(self._config.database.sqlite.path)
+            for section_name, attrs in DATABASE_PATH_FIELDS:
+                section = getattr(self._config.database, section_name, None)
+                if section is not None:
+                    for attr in attrs:
+                        if getattr(section, attr, ""):
+                            setattr(section, attr, resolve_database_path(getattr(section, attr), base))
     
     def _expand_env_vars(self, obj: Any) -> Any:
         """Recursively expand environment variable placeholders and decrypt encrypted values in config.
@@ -205,20 +217,27 @@ initializeConfiguration manager
     
     def _load_workspace_config(self) -> Optional[dict]:
         """Load workspace configuration."""
-        # First try to get workspace path from loaded config
         workspace_path = "."
         if self._config_path:
-            workspace_path = str(Path(self._config_path).parent)
-        
-        # Try to load workspace atlasclaw.json
+            workspace_path = str(Path(self._config_path).expanduser().parent)
+
         workspace_config_path = Path(workspace_path) / "atlasclaw.json"
+        if self._resolved_config_path and workspace_config_path.exists():
+            if workspace_config_path.resolve() == self._resolved_config_path:
+                return None
         if workspace_config_path.exists():
             try:
                 with open(workspace_config_path, "r", encoding="utf-8") as f:
-                    return json.load(f)
+                    loaded = json.load(f)
+                if not isinstance(loaded, dict):
+                    raise ValueError("root value must be a JSON object")
+                return loaded
             except Exception as e:
-                print(f"[ConfigManager] Failed to read workspace config {workspace_config_path}: {e}")
-        
+                print(
+                    f"[ConfigManager] Failed to read workspace config {workspace_config_path}: "
+                    f"{e.__class__.__name__}"
+                )
+
         return None
     
     def load_user_config(self, user_id: str) -> dict:
@@ -308,31 +327,39 @@ get configuration
             return default
     
     def _load_from_file(self) -> Optional[dict]:
-        """from configuration"""
-        paths = [self._config_path] if self._config_path else self.DEFAULT_CONFIG_PATHS
-        
+        """Load primary configuration file; fail closed when an explicit config path is broken."""
+        explicit = bool(self._config_path)
+        paths = [self._config_path] if explicit else self.DEFAULT_CONFIG_PATHS
+
         for path_str in paths:
             if not path_str:
                 continue
             path = Path(path_str).expanduser()
-            if path.exists():
-                try:
-                    self._resolved_config_path = path.resolve()
-                    self._load_sidecar_dotenv(self._resolved_config_path)
-                    with open(path, "r", encoding="utf-8") as f:
-                        if path.suffix == ".json":
-                            return json.load(f)
-                        elif path.suffix in (".yaml", ".yml"):
-                            # YAML support(optional)
-                            try:
-                                import yaml
-                                return yaml.safe_load(f)
-                            except ImportError:
-                                print(f"[ConfigManager] YAML support requires PyYAML installation")
-                                continue
-                except Exception as e:
-                    print(f"[ConfigManager] Failed to read config file {path}: {e}")
-                    continue
+            if not path.exists():
+                if explicit:
+                    raise ValueError(f"Explicit configuration file does not exist: {path}")
+                continue
+            try:
+                resolved = path.resolve()
+                with open(path, "r", encoding="utf-8-sig") as f:
+                    if path.suffix in (".yaml", ".yml"):
+                        import yaml
+
+                        loaded = yaml.safe_load(f)
+                    else:
+                        loaded = json.load(f)
+                if not isinstance(loaded, dict):
+                    raise TypeError("configuration root must be a mapping")
+                self._resolved_config_path = resolved
+                self._load_sidecar_dotenv(resolved)
+                return loaded
+            except Exception as e:
+                if explicit:
+                    raise ValueError(
+                        f"Failed to parse configuration file {path}: {e.__class__.__name__}"
+                    ) from None
+                print(f"[ConfigManager] Failed to read config file {path}: {e.__class__.__name__}")
+                continue
         return None
 
     @staticmethod

@@ -6,9 +6,11 @@
 from __future__ import annotations
 
 import os
+import re
 from enum import Enum
+from pathlib import Path
 from typing import Any, Optional
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from app.atlasclaw.core.token_pool import validate_capabilities
 
 from app.atlasclaw.heartbeat.models import HeartbeatTargetType
@@ -459,9 +461,70 @@ class WorkspaceConfig(BaseModel):
     path: str = Field(default="./.atlasclaw", description="Workspace path, defaults to ./.atlasclaw directory")
 
 
+SUPPORTED_DATABASE_TYPES = frozenset({"sqlite", "mysql", "postgresql"})
+PG_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
+POSTGRESQL_SSLMODES = frozenset({"disable", "allow", "prefer", "require", "verify-ca", "verify-full"})
+DATABASE_PATH_FIELDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("sqlite", ("path",)),
+    ("postgresql", ("sslrootcert", "sslcert", "sslkey")),
+)
+
+
+def resolve_database_path(value: str, base_dir: Optional[str | Path]) -> str:
+    """Resolve a non-empty database file/certificate path relative to *base_dir*."""
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    path = Path(raw).expanduser()
+    if path.is_absolute():
+        return str(path.resolve())
+    anchor = Path(base_dir).expanduser().resolve() if base_dir is not None else Path.cwd()
+    return str((anchor / path).resolve())
+
+
+def normalize_optional_schema(value: Any) -> Optional[str]:
+    """Validate and normalize an optional PostgreSQL schema identifier."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"PostgreSQL schema must be a string, got {type(value).__name__}")
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if not PG_IDENTIFIER_RE.fullmatch(cleaned):
+        raise ValueError(f"PostgreSQL schema {value!r} must match ^[A-Za-z_][A-Za-z0-9_]{{0,62}}$")
+    return cleaned
+
+
+def normalize_sslmode(value: Any) -> str:
+    """Validate and normalize a PostgreSQL sslmode string."""
+    if value is not None and not isinstance(value, str):
+        raise ValueError(f"PostgreSQL sslmode must be a string, got {type(value).__name__}")
+    normalized = str(value or "verify-full").strip().lower()
+    if normalized not in POSTGRESQL_SSLMODES:
+        raise ValueError(
+            f"Unsupported PostgreSQL sslmode {value!r}; expected one of: "
+            + ", ".join(sorted(POSTGRESQL_SSLMODES))
+        )
+    return normalized
+
+
+def format_validation_errors(errors: Any) -> str:
+    """Format Pydantic error dicts using only field locations and messages (never input_value)."""
+    return "; ".join(
+        f"{'.'.join(str(i) for i in (err.get('loc') or ())) or '<root>'}: {err.get('msg') or 'invalid value'}"
+        for err in errors
+    )
+
+
 class SqliteDatabaseConfig(BaseModel):
     """SQLite database configuration."""
     path: str = Field(default="./data/atlasclaw.db", description="Path to SQLite database file")
+
+    @field_validator("path")
+    @classmethod
+    def _normalize_path(cls, value: str) -> str:
+        return value.strip() or "./data/atlasclaw.db"
 
 
 class MySqlDatabaseConfig(BaseModel):
@@ -475,20 +538,85 @@ class MySqlDatabaseConfig(BaseModel):
     tls: bool = Field(default=True, description="Enable TLS without peer verification")
 
 
+class PostgreSqlDatabaseConfig(BaseModel):
+    """PostgreSQL database configuration."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    host: str = Field(default="localhost", description="PostgreSQL host")
+    port: int = Field(default=5432, ge=1, le=65535, description="PostgreSQL port")
+    database: str = Field(default="atlasclaw", description="Database name")
+    schema_: Optional[str] = Field(
+        default=None,
+        alias="schema",
+        description="Optional PostgreSQL schema name (sets search_path and Alembic version_table_schema)",
+    )
+    user: str = Field(default="", description="Database user")
+    password: str = Field(default="", description="Database password")
+    sslmode: str = Field(default="verify-full", description="libpq sslmode")
+    sslrootcert: str = Field(default="", description="Optional path to CA certificate file")
+    sslcert: str = Field(default="", description="Optional path to client TLS certificate file")
+    sslkey: str = Field(default="", description="Optional path to client TLS private key file")
+
+    @field_validator("schema_")
+    @classmethod
+    def _validate_schema(cls, value: Optional[str]) -> Optional[str]:
+        return normalize_optional_schema(value)
+
+    @field_validator("sslmode")
+    @classmethod
+    def _validate_sslmode(cls, value: str) -> str:
+        return normalize_sslmode(value)
+
+    @model_validator(mode="after")
+    def _validate_client_cert_pair(self) -> "PostgreSqlDatabaseConfig":
+        if bool(self.sslcert.strip()) != bool(self.sslkey.strip()):
+            raise ValueError("PostgreSQL sslcert and sslkey must both be set or both be empty")
+        return self
+
+
 class DatabaseConfig(BaseModel):
-    """Database configuration for SQLite or MySQL."""
-    type: str = Field(default="sqlite", description="Database type: sqlite or mysql")
+    """Database configuration for SQLite, MySQL, or PostgreSQL."""
+    type: str = Field(
+        default="sqlite",
+        description="Database type: sqlite, mysql, or postgresql",
+    )
     sqlite: Optional[SqliteDatabaseConfig] = Field(default_factory=SqliteDatabaseConfig, description="SQLite configuration")
     mysql: Optional[MySqlDatabaseConfig] = Field(default=None, description="MySQL configuration")
-    pool_size: int = Field(default=5, ge=1, description="Connection pool size (MySQL only)")
-    max_overflow: int = Field(default=10, ge=0, description="Max overflow connections (MySQL only)")
-    pool_pre_ping: bool = Field(default=True, description="Enable SQLAlchemy pool pre-ping for MySQL connections")
+    postgresql: Optional[PostgreSqlDatabaseConfig] = Field(default=None, description="PostgreSQL configuration")
+    pool_size: int = Field(default=5, ge=1, description="Connection pool size (network databases)")
+    max_overflow: int = Field(default=10, ge=0, description="Max overflow connections (network databases)")
+    pool_pre_ping: bool = Field(default=True, description="Enable SQLAlchemy pool pre-ping")
     pool_recycle: int = Field(
         default=1800,
         ge=-1,
-        description="Recycle MySQL pooled connections after N seconds (-1 disables recycling)",
+        description="Recycle pooled connections after N seconds (-1 disables recycling)",
     )
     echo: bool = Field(default=False, description="Echo SQL statements for debugging")
+
+    @field_validator("type")
+    @classmethod
+    def _validate_type(cls, value: str) -> str:
+        normalized = str(value or "").strip().lower()
+        if normalized not in SUPPORTED_DATABASE_TYPES:
+            raise ValueError(
+                f"Unsupported database type {value!r}; supported: "
+                + ", ".join(sorted(SUPPORTED_DATABASE_TYPES))
+            )
+        return normalized
+
+    @model_validator(mode="after")
+    def _validate_selected_backend(self) -> "DatabaseConfig":
+        if self.type in {"mysql", "postgresql"}:
+            section = getattr(self, self.type, None)
+            if section is None:
+                raise ValueError(
+                    f"database.{self.type} configuration section is required when database.type={self.type!r}"
+                )
+            for field_name in ("host", "database", "user"):
+                if not str(getattr(section, field_name) or "").strip():
+                    raise ValueError(f"database.{self.type}.{field_name} must not be empty")
+        return self
 
 
 class UserConfig(BaseModel):

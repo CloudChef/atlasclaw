@@ -99,7 +99,9 @@ async def run_alembic_upgrade(db_config: DatabaseConfig) -> None:
     def _upgrade() -> None:
         alembic_cfg = AlembicConfig(str(alembic_ini_path))
         alembic_cfg.set_main_option("script_location", str(alembic_ini_path.parent / "migrations"))
-        alembic_cfg.set_main_option("sqlalchemy.url", db_config.get_connection_url())
+        # Pass DatabaseConfig directly via attributes instead of ConfigParser
+        # interpolation so URL-encoded '%' characters in passwords never fail.
+        alembic_cfg.attributes["atlasclaw_db_config"] = db_config
         command.upgrade(alembic_cfg, "head")
 
     await asyncio.to_thread(_upgrade)

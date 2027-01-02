@@ -166,7 +166,7 @@ def _load_sidecar_dotenv(cfg_file: Path) -> None:
 
 
 def _load_database_config(config_path: str | None) -> tuple[DatabaseConfig, Path]:
-    """Read the `database` section directly so a broken config never falls back to defaults."""
+    """Validate and resolve the `database` section identically to ConfigManager without fallback."""
     cfg_file = _resolve_config_file(config_path)
     _load_sidecar_dotenv(cfg_file)
     raw_db = json.loads(cfg_file.read_text(encoding="utf-8-sig")).get("database")
@@ -174,13 +174,10 @@ def _load_database_config(config_path: str | None) -> tuple[DatabaseConfig, Path
         raise RuntimeError(f"No database section configured in {cfg_file}")
 
     db_cfg = _expand_env_value(raw_db)
-    if db_cfg.get("type", "sqlite") == "sqlite":
-        sqlite_cfg = dict(db_cfg.get("sqlite") or {})
-        p = Path(sqlite_cfg.get("path") or "./data/atlasclaw.db").expanduser()
-        sqlite_cfg["path"] = str(p if p.is_absolute() else (cfg_file.parent / p).resolve())
-        db_cfg["sqlite"] = sqlite_cfg
+    if not isinstance(db_cfg, dict):
+        raise RuntimeError(f"Invalid database section configured in {cfg_file}")
     db_cfg["echo"] = False
-    return DatabaseConfig.from_config({"database": db_cfg}), cfg_file
+    return DatabaseConfig.from_config({"database": db_cfg}, base_dir=cfg_file.parent), cfg_file
 
 
 async def _run_cli(args: argparse.Namespace) -> int:
